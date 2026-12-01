@@ -1,0 +1,6 @@
+# build output and runtime data
+/dist/
+shared/
+lanvault.json
+*.exe
+/lanvault

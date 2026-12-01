@@ -1,0 +1,906 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LanVault 局域网共享盘</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #fff; --text: #1d2129; --muted: #6b7280; --line: #e5e7eb;
+  --accent: #2563eb; --on-accent: #fff; --hover: #f1f5f9; --danger: #dc2626; --ok: #15803d; --warn: #b45309;
+  --drop: rgba(37, 99, 235, .07); --notice-bg: #fffbeb; --notice-line: #f5d27a;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115; --panel: #171a21; --text: #e5e7eb; --muted: #9ca3af; --line: #2a2f3a;
+    --accent: #3b82f6; --hover: #1f2430; --danger: #f87171; --ok: #4ade80; --warn: #fbbf24; --drop: rgba(59, 130, 246, .1);
+    --notice-bg: #2a2212; --notice-line: #6b5420;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.brand { font-weight: 600; font-size: 15px; }
+nav { display: flex; gap: 4px; }
+nav a { padding: 5px 12px; border-radius: 6px; color: var(--muted); }
+nav a:hover { text-decoration: none; background: var(--hover); }
+nav a.on { background: var(--hover); color: var(--text); font-weight: 600; }
+.me { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.me input { width: 130px; }
+main { max-width: 1200px; margin: 0 auto; padding: 16px; }
+input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; min-width: 0; }
+input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+input.need { border-color: var(--danger); }
+button, .btn { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 12px; cursor: pointer; white-space: nowrap; display: inline-block; line-height: 1.5; }
+button:hover, .btn:hover { background: var(--hover); text-decoration: none; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.primary:hover { background: var(--accent); filter: brightness(1.08); }
+.sm { padding: 2px 8px; font-size: 13px; }
+.danger { color: var(--danger); }
+.link { border: none; background: none; color: var(--accent); padding: 0; }
+.link:hover { background: none; text-decoration: underline; }
+.link.danger { color: var(--danger); }
+.crumbs { font-size: 15px; margin: 2px 0 10px; word-break: break-all; }
+.crumbs .sep { color: var(--muted); margin: 0 4px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.grow { flex: 1 1 220px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+th { font-weight: 500; color: var(--muted); font-size: 12px; }
+td.name, td.wrap { white-space: normal; word-break: break-all; min-width: 160px; }
+tbody tr:hover td { background: var(--hover); }
+.ops { text-align: right; }
+.ops > * + * { margin-left: 6px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.note { font-size: 12px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.empty { padding: 48px 16px; text-align: center; color: var(--muted); }
+.tag { font-size: 12px; color: var(--ok); border: 1px solid currentColor; border-radius: 4px; padding: 0 6px; }
+body.dragging #v-files .card { outline: 2px dashed var(--accent); outline-offset: 2px; background: var(--drop); }
+.feed .row { display: flex; gap: 16px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.feed .row:last-child { border-bottom: none; }
+.feed .when { flex: 0 0 120px; color: var(--muted); }
+.feed .what { flex: 1; min-width: 0; word-break: break-all; }
+.feed ul { margin: 6px 0 0; padding-left: 18px; max-height: 260px; overflow: auto; }
+details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-top: 4px; }
+#up { position: fixed; right: 16px; bottom: 16px; width: min(400px, calc(100vw - 32px)); z-index: 20;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
+#up .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.track { height: 6px; background: var(--hover); border-radius: 3px; margin: 8px 0 6px; overflow: hidden; }
+#upBar { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+#upCur { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#upErr { color: var(--danger); font-size: 12px; margin: 6px 0 0; padding-left: 18px; max-height: 160px; overflow: auto; }
+dialog { width: min(920px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 0; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--panel); color: var(--text); }
+dialog::backdrop { background: rgba(0, 0, 0, .35); }
+dialog .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px;
+  border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+dialog .head b { word-break: break-all; }
+tr.cur td { background: var(--drop); }
+body:not(.admin) .admin-only, body.admin .web-only { display: none !important; }
+.localbar { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; min-width: 0; }
+.localbar code { color: var(--text); word-break: break-all; }
+.st { font-size: 12px; border-radius: 4px; padding: 1px 6px; margin-right: 4px; }
+.st.ok { color: var(--ok); }
+.st.down { color: var(--accent); background: var(--drop); }
+.st.up { color: var(--warn); border: 1px solid currentColor; }
+.st.bad { color: var(--danger); font-weight: 600; border: 1px solid currentColor; }
+.st.muted { color: var(--muted); }
+#localMsg { color: var(--danger); font-size: 13px; margin: -4px 0 8px; }
+button:disabled { opacity: .4; cursor: not-allowed; }
+button:disabled:hover { background: var(--panel); }
+button.primary:disabled { background: var(--panel); color: var(--muted); border-color: var(--line); opacity: 1; }
+button.need-down { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.need-down:hover { background: var(--accent); filter: brightness(1.08); }
+button.need-up { color: var(--warn); border-color: currentColor; font-weight: 600; }
+.notice { background: var(--notice-bg); border: 1px solid var(--notice-line); border-left: 5px solid var(--warn);
+  border-radius: 10px; padding: 12px 16px; margin-bottom: 14px; }
+.notice .nhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.notice .ntitle { font-weight: 700; font-size: 15px; }
+.notice .nmeta { color: var(--muted); font-size: 12px; margin-right: auto; }
+.notice .nbody { white-space: pre-wrap; word-break: break-word; margin-top: 8px; font-size: 14px; line-height: 1.75; }
+.notice.folded .nbody { display: none; }
+.nnew { color: #fff; background: var(--danger); border-radius: 4px; font-size: 12px; padding: 0 6px; }
+.notice.flash { animation: flash 1s ease-in-out 3; }
+@keyframes flash { 50% { box-shadow: 0 0 0 4px var(--notice-line); } }
+.pad { padding: 14px 16px; }
+.row-end { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.row-end .push { margin-left: auto; }
+textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px 10px; line-height: 1.7; resize: vertical; }
+.places { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.picklist { border: 1px solid var(--line); border-radius: 8px; height: 320px; overflow: auto; }
+.picklist button { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--line); border-radius: 0;
+  padding: 7px 12px; background: none; }
+.picklist button:hover { background: var(--hover); }
+.err { color: var(--danger); min-height: 1.5em; margin-top: 6px; }
+@media (max-width: 760px) {
+  .c-time, .c-user, .c-ver, .c-size { display: none; }
+  .me { margin-left: 0; }
+  .feed .row { flex-direction: column; gap: 2px; }
+  .feed .when { flex: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">LanVault <span class="muted small">局域网共享盘</span></div>
+  <nav>
+    <a id="t-files" href="#/">文件</a>
+    <a id="t-activity" href="#activity">最近动态</a>
+    <a id="t-trash" href="#trash">回收站</a>
+  </nav>
+  <div class="localbar admin-only"><span class="tag">管理员</span>本地映射目录：<code id="localPath"></code><button id="localChange" class="sm">选择…</button></div>
+  <label class="me">我是 <input id="me" placeholder="填写你的名字" maxlength="40"></label>
+</header>
+
+<main>
+  <section id="notice" class="notice" hidden>
+    <div class="nhead">
+      <span class="ntitle">📌 文件管理规范</span><span id="noticeNew" class="nnew" hidden>已更新</span>
+      <span id="noticeMeta" class="nmeta"></span>
+      <button id="noticeEdit" class="sm admin-only">编辑</button><button id="noticeFold" class="sm">收起</button>
+    </div>
+    <div id="noticeBody" class="nbody"></div>
+  </section>
+  <p id="noticeAdd" class="admin-only small" hidden><button class="link" id="noticeAddBtn">＋ 发布「文件管理规范」——会醒目地显示在所有同事的页面顶部</button></p>
+  <section id="v-files">
+    <div class="crumbs" id="crumbs"></div>
+    <div class="bar">
+      <button id="pullDir" class="primary admin-only">⬇ 下载本目录到本地</button>
+      <button id="pushDir" class="admin-only">⬆ 上传本目录的修改</button>
+      <button id="openLocal" class="admin-only">打开本地文件夹</button>
+      <button id="openShare" class="admin-only">打开服务器共享目录</button>
+      <button id="upFiles" class="primary web-only">上传文件</button>
+      <button id="upDir" class="web-only">上传文件夹</button>
+      <button id="mkdir">新建文件夹</button>
+      <a id="zip" class="btn web-only">打包下载本目录（zip）</a>
+      <input id="note" class="grow" placeholder="本次修改说明（可选，会记入版本历史）" maxlength="500">
+      <input id="filter" placeholder="筛选文件名" style="width: 140px">
+    </div>
+    <div id="localMsg" class="admin-only"></div>
+    <div class="card">
+      <table>
+        <thead><tr>
+          <th>名称</th><th class="c-size">大小</th><th class="c-time">修改时间</th>
+          <th class="c-user">最后修改人 / 说明</th><th class="c-ver">版本</th><th class="admin-only">本地</th><th></th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="empty" class="empty" hidden></div>
+    </div>
+    <p class="muted small web-only">把文件或文件夹拖到页面上即可上传。上传同名文件会生成新版本，旧版本在「版本」里随时下载或恢复；内容没变的文件不会产生新版本。删除的文件可在「回收站」恢复。文件夹点「打包下载」得到 zip 压缩包。</p>
+    <p class="muted small admin-only">「下载到本地」把服务器上的新文件和更新直接写进本地映射目录（保持原目录结构，不打包）；在本地改完后点「上传修改」，只上传改过的文件，每次上传都在服务器留一个版本。两边都改了同一个文件时标为「冲突」，不会互相覆盖，由你选择保留哪一份。</p>
+  </section>
+
+  <section id="v-activity" hidden>
+    <div class="card feed" id="feed"></div>
+  </section>
+
+  <section id="v-trash" hidden>
+    <div class="card feed" id="trash"></div>
+  </section>
+</main>
+
+<div id="up" hidden>
+  <div class="head"><b id="upTitle"></b><button id="upClose" class="sm" hidden>关闭</button></div>
+  <div class="track"><div id="upBar"></div></div>
+  <div id="upCur" class="muted small"></div>
+  <ul id="upErr"></ul>
+</div>
+
+<dialog id="hist">
+  <div class="head"><b id="histTitle"></b><button class="sm" id="histClose">关闭</button></div>
+  <table><tbody id="histRows"></tbody></table>
+</dialog>
+
+<dialog id="noticeDlg">
+  <div class="head"><b>编辑文件管理规范</b><button class="sm" id="noticeCancel">取消</button></div>
+  <div class="pad">
+    <p class="muted small" style="margin-top:0">保存后，所有同事的页面会在 20 秒内自动显示新内容（内容变了会自动展开并标「已更新」）。内容留空并保存，即不再显示。</p>
+    <textarea id="noticeText" rows="12" placeholder="例如：&#10;1. 文件命名：项目名_内容_日期，如 A项目_方案_20261201.docx&#10;2. 改文件前先下载最新版，改完填写修改说明再上传&#10;3. 不要删除别人的文件，有疑问找管理员"></textarea>
+    <div class="row-end"><span id="noticeErr" class="err"></span><button id="noticeSave" class="primary push">保存并发布</button></div>
+  </div>
+</dialog>
+
+<dialog id="pick">
+  <div class="head"><b>选择本地映射目录</b><button class="sm" id="pickCancel">取消</button></div>
+  <div class="pad">
+    <div class="places" id="pickPlaces"></div>
+    <div class="bar"><input id="pickPath" class="grow" placeholder="也可以直接输入或粘贴路径，回车前往"><button id="pickGo" class="sm">前往</button></div>
+    <div class="picklist" id="pickList"></div>
+    <div id="pickErr" class="err small"></div>
+    <p class="muted small">更换后，新目录里和服务器不一样的同名文件会标为「冲突」，不会被自动覆盖。</p>
+    <div class="row-end"><button id="pickNew">新建文件夹</button><button id="pickOk" class="primary push">选择此文件夹</button></div>
+  </div>
+</dialog>
+
+<input type="file" id="fileIn" multiple hidden>
+<input type="file" id="dirIn" webkitdirectory multiple hidden>
+
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const enc = (o) => Object.entries(o).map(([k, v]) => k + '=' + encodeURIComponent(v ?? '')).join('&');
+const fpath = (p) => p.split('/').map(encodeURIComponent).join('/');
+const join = (...a) => a.filter(Boolean).join('/');
+const parent = (p) => p.replace(/\/$/, '').split('/').slice(0, -1).join('/');
+const dirHref = (p) => '#/' + (p ? fpath(p) : '');
+const ACT = { upload: '上传', restore: '恢复', delete: '删除', external: '服务器上直接修改', mkdir: '新建文件夹' };
+const VERB = { upload: '上传了', restore: '恢复了', delete: '删除了', mkdir: '新建了文件夹', notice: '更新了文件管理规范', purge: '彻底删除了' };
+
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c.nodeType ? c : String(c));
+  return el;
+}
+function fmtSize(n) {
+  if (n < 1024) return n + ' B';
+  const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + ' ' + u[i];
+}
+function fmtTime(ms, full) {
+  const d = new Date(ms), p = (x) => String(x).padStart(2, '0');
+  const day = !full && d.toDateString() === new Date().toDateString() ? '今天' : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return `${day} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+async function api(method, url, body) {
+  const r = await fetch(url, { method, body, headers: method === 'GET' ? {} : { 'X-Lanvault': '1' } });
+  let j = null;
+  try { j = await r.json(); } catch {}
+  if (!r.ok) throw new Error((j && j.error) || `${r.status} ${r.statusText}`);
+  return j;
+}
+
+// ---- who am I ----
+let me = '';
+try { me = localStorage.getItem('lanvault.name') || ''; } catch {}
+const meInput = $('#me');
+meInput.value = me;
+meInput.classList.toggle('need', !me);
+meInput.addEventListener('input', () => {
+  me = meInput.value.trim();
+  meInput.classList.toggle('need', !me);
+  try { localStorage.setItem('lanvault.name', me); } catch {}
+});
+function needName() {
+  if (me) return true;
+  alert('请先在右上角填写你的名字，用于记录是谁修改了文件。');
+  meInput.focus();
+  return false;
+}
+
+// ---- routing: #/dir/sub  |  #activity  |  #trash ----
+let cwd = '';
+function route() {
+  const raw = location.hash.slice(1);
+  let view = 'files';
+  if (raw === 'activity' || raw === 'trash') view = raw;
+  else {
+    try { cwd = raw.split('/').filter(Boolean).map(decodeURIComponent).join('/'); } catch { cwd = ''; }
+  }
+  for (const v of ['files', 'activity', 'trash']) {
+    $('#v-' + v).hidden = v !== view;
+    $('#t-' + v).classList.toggle('on', v === view);
+  }
+  $('#t-files').href = dirHref(cwd);
+  if (view === 'files') loadFiles();
+  else if (view === 'activity') loadActivity();
+  else loadTrash();
+}
+window.addEventListener('hashchange', route);
+
+// ---- files ----
+let entries = [];
+let listError = '';
+async function loadFiles() {
+  const c = $('#crumbs');
+  c.replaceChildren(h('a', { href: '#/' }, '全部文件'));
+  let acc = '';
+  for (const seg of cwd.split('/').filter(Boolean)) {
+    acc = join(acc, seg);
+    c.append(h('span', { class: 'sep' }, '/'), h('a', { href: dirHref(acc) }, seg));
+  }
+  $('#zip').href = '/api/zip?' + enc({ path: cwd });
+  try { entries = (await api('GET', '/api/list?' + enc({ path: cwd }))).entries; listError = ''; }
+  catch (e) { entries = []; listError = admin && /不存在/.test(e.message) ? '' : e.message; }
+  if (admin) localItems = null;
+  renderRows();
+  if (admin) loadLocal();
+}
+function renderRows() {
+  const f = $('#filter').value.trim().toLowerCase();
+  let all = entries;
+  if (admin && localItems) { // add things that exist only in the local folder
+    const names = new Set(entries.map((e) => e.name));
+    const extra = Object.entries(localItems).filter(([n, it]) => !names.has(n) && it.local)
+      .map(([name, it]) => ({ name, dir: !!it.dir, size: it.size, localOnly: true }));
+    if (extra.length) all = [...entries, ...extra].sort((a, b) => (!!b.dir - !!a.dir) || a.name.localeCompare(b.name, 'zh'));
+  }
+  const list = all.filter((e) => !f || e.name.toLowerCase().includes(f));
+  const tb = $('#rows');
+  tb.replaceChildren();
+  if (cwd) tb.append(h('tr', {}, h('td', { class: 'name', colspan: 7 }, h('a', { href: dirHref(parent(cwd)) }, '↑ 返回上一级'))));
+  for (const e of list) {
+    const p = join(cwd, e.name);
+    const remote = !e.localOnly;
+    const it = admin && localItems ? localItems[e.name] : null;
+    tb.append(h('tr', {},
+      h('td', { class: 'name' }, e.dir ? h('a', { href: dirHref(p) }, '📁 ', e.name)
+        : remote ? h('a', { href: '/f/' + fpath(p), target: '_blank', rel: 'noopener', title: '在浏览器中打开服务器上的版本' }, '📄 ', e.name)
+        : h('span', {}, '📄 ', e.name)),
+      h('td', { class: 'c-size muted' }, e.dir ? '' : fmtSize(e.size || 0)),
+      h('td', { class: 'c-time muted' }, e.mtime ? fmtTime(e.mtime) : ''),
+      h('td', { class: 'c-user' }, e.dir || !remote ? '' : [e.user || h('span', { class: 'muted' }, '—'),
+        e.note ? h('div', { class: 'note muted', title: e.note }, e.note) : null]),
+      h('td', { class: 'c-ver' }, e.dir || !remote ? '' : h('button', { class: 'link', onclick: () => openHistory(p) }, `${e.vers} 个版本`)),
+      admin ? h('td', { class: 'c-local' }, localCell(e, it)) : null,
+      h('td', { class: 'ops' },
+        admin ? adminOps(p, e, it)
+          : h('a', { class: 'btn sm', href: e.dir ? '/api/zip?' + enc({ path: p }) : '/f/' + fpath(p) + '?dl=1' }, e.dir ? '打包下载' : '下载'),
+        !e.dir && remote ? h('button', { class: 'sm', onclick: () => openHistory(p) }, '历史') : null,
+        remote ? h('button', { class: 'sm danger', onclick: () => del(p, e.dir) }, '删除') : null)));
+  }
+  if (admin) updateSyncBar();
+  const empty = $('#empty');
+  empty.hidden = list.length > 0;
+  empty.textContent = listError ? '出错了：' + listError
+    : f ? '没有匹配的文件'
+    : admin ? '这里还没有文件。把文件放进本地映射目录后点「上传本目录的修改」，或直接拖到页面上。'
+    : '这里还没有文件。把文件或文件夹拖到页面上，或点「上传文件」。';
+}
+$('#filter').addEventListener('input', renderRows);
+
+async function del(p, isDir) {
+  if (!needName()) return;
+  if (!confirm(`删除服务器上的${isDir ? '文件夹' : ''}「${p}」？\n删除后可以在「回收站」里恢复。` + (admin ? '\n你本地映射目录里的副本不会被删除。' : ''))) return;
+  try { await api('POST', '/api/delete?' + enc({ path: p, user: me })); }
+  catch (e) { alert('删除失败：' + e.message); }
+  loadFiles();
+}
+
+$('#mkdir').onclick = async () => {
+  if (!needName()) return;
+  const n = (prompt('新文件夹名称') || '').trim();
+  if (!n) return;
+  try { await api('POST', '/api/mkdir?' + enc({ path: join(cwd, n), user: me })); }
+  catch (e) { alert('创建失败：' + e.message); }
+  loadFiles();
+};
+
+// ---- history ----
+const dlg = $('#hist');
+$('#histClose').onclick = () => dlg.close();
+dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+async function openHistory(p) {
+  let d;
+  try { d = await api('GET', '/api/history?' + enc({ path: p })); }
+  catch (e) { alert(e.message); return; }
+  $('#histTitle').textContent = '版本历史：' + p;
+  const tb = $('#histRows');
+  tb.replaceChildren(h('tr', {}, ['时间', '谁', '操作', '说明', '大小', ''].map((t) => h('th', {}, t))));
+  for (const v of d.versions) {
+    let ops = null;
+    if (v.current) ops = [h('span', { class: 'tag' }, '当前版本'), h('a', { class: 'btn sm', href: '/f/' + fpath(p) + '?dl=1' }, '下载')];
+    else if (v.avail) ops = [h('a', { class: 'btn sm', href: '/api/version?' + enc({ path: p, v: v.v }) }, '下载'),
+      h('button', { class: 'sm', onclick: () => restoreVersion(p, v) }, '恢复为此版本')];
+    else if (v.act !== 'delete') ops = h('span', { class: 'muted small', title: '已按 -keep 设置清理，或在服务器上被直接覆盖' }, '无存档');
+    tb.append(h('tr', { class: v.current ? 'cur' : null },
+      h('td', {}, fmtTime(v.time, true)),
+      h('td', {}, v.user || '—'),
+      h('td', {}, ACT[v.act] || v.act),
+      h('td', { class: 'wrap' }, v.note || ''),
+      h('td', { class: 'muted' }, v.act === 'delete' ? '' : fmtSize(v.size || 0)),
+      h('td', { class: 'ops' }, ops)));
+  }
+  if (!dlg.open) dlg.showModal();
+}
+async function restoreVersion(p, v) {
+  if (!needName()) return;
+  if (!confirm(`把「${p}」恢复为 ${fmtTime(v.time, true)}（${v.user || '未知'}）的版本？\n当前内容会保留在历史里，不会丢失。`)) return;
+  try {
+    const r = await api('POST', '/api/restore?' + enc({ path: p, v: v.v, user: me, note: `恢复到 ${v.user || '未知'} ${fmtTime(v.time, true)} 的版本` }));
+    if (!r.changed) alert('这个版本和当前内容相同，无需恢复。');
+  } catch (e) { alert('恢复失败：' + e.message); return; }
+  openHistory(p);
+  loadFiles();
+}
+
+// ---- upload ----
+$('#upFiles').onclick = () => { if (needName()) $('#fileIn').click(); };
+$('#upDir').onclick = () => { if (needName()) $('#dirIn').click(); };
+$('#fileIn').onchange = (ev) => {
+  const items = [...ev.target.files].map((f) => ({ file: f, path: join(cwd, f.name) }));
+  ev.target.value = '';
+  queueUpload(items, []);
+};
+$('#dirIn').onchange = (ev) => {
+  const items = [...ev.target.files].map((f) => ({ file: f, path: join(cwd, f.webkitRelativePath || f.name) }));
+  ev.target.value = '';
+  queueUpload(items, []);
+};
+
+const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+let dragDepth = 0;
+document.addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragDepth++; document.body.classList.add('dragging'); } });
+document.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+document.addEventListener('drop', async (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove('dragging');
+  // Entries must be taken synchronously, before the event ends.
+  const roots = [...e.dataTransfer.items].filter((i) => i.kind === 'file').map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry());
+  const files = [...e.dataTransfer.files];
+  if ($('#v-files').hidden || !needName()) return;
+  const base = cwd;
+  const got = roots.length && roots.every(Boolean) ? await collect(roots, base)
+    : { items: files.map((f) => ({ file: f, path: join(base, f.name) })), dirs: [] };
+  queueUpload(got.items, got.dirs);
+});
+async function collect(roots, base) {
+  const items = [], dirs = [];
+  const readAll = (reader) => new Promise((res, rej) => {
+    const out = [];
+    const next = () => reader.readEntries((b) => { if (!b.length) res(out); else { out.push(...b); next(); } }, rej);
+    next();
+  });
+  async function walk(ent, rel) {
+    const p = join(rel, ent.name);
+    if (ent.isFile) items.push({ file: await new Promise((res, rej) => ent.file(res, rej)), path: join(base, p) });
+    else if (ent.isDirectory) {
+      const kids = await readAll(ent.createReader());
+      if (!kids.length) dirs.push(join(base, p));
+      for (const k of kids) await walk(k, p);
+    }
+  }
+  for (const r of roots) await walk(r, '');
+  return { items, dirs };
+}
+
+let chain = Promise.resolve();
+let busy = 0;
+window.addEventListener('beforeunload', (e) => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
+function queueUpload(items, dirs) {
+  if (!items.length && !dirs.length) return;
+  const note = $('#note').value.trim();
+  busy++;
+  chain = chain.then(() => runUpload(items, dirs, note)).finally(() => busy--);
+}
+function put(it, note, batch, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', '/api/upload?' + enc({ path: it.path, user: me, note, batch }));
+    x.setRequestHeader('X-Lanvault', '1');
+    x.upload.onprogress = (e) => onProgress(e.loaded);
+    x.onload = () => {
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch {}
+      if (x.status < 300) resolve(j); else reject(new Error(j.error || `HTTP ${x.status}`));
+    };
+    x.onerror = () => reject(new Error('网络错误'));
+    x.send(it.file);
+  });
+}
+async function runUpload(items, dirs, note) {
+  const batch = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const total = items.reduce((s, x) => s + x.file.size, 0);
+  const sent = new Array(items.length).fill(0);
+  let next = 0, done = 0, changed = 0, same = 0;
+  const errs = [];
+  panelStart('上传中');
+  const tick = () => {
+    const s = sent.reduce((a, b) => a + b, 0);
+    $('#upTitle').textContent = `上传中 ${done}/${items.length} 个文件`;
+    $('#upBar').style.width = (total ? (100 * s / total) : (100 * done / Math.max(1, items.length))).toFixed(1) + '%';
+  };
+  tick();
+  async function worker() {
+    while (next < items.length) {
+      const i = next++, it = items[i];
+      $('#upCur').textContent = it.path;
+      try {
+        const r = await put(it, note, batch, (n) => { sent[i] = n; tick(); });
+        if (r.changed) changed++; else same++;
+      } catch (e) {
+        errs.push(it.path + '：' + e.message);
+        panelErr(it.path + '：' + e.message);
+      }
+      sent[i] = it.file.size;
+      done++;
+      tick();
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, items.length) }, () => worker()));
+  for (const d of dirs) {
+    try { await api('POST', '/api/mkdir?' + enc({ path: d, user: me, batch })); }
+    catch (e) { errs.push(d + '：' + e.message); panelErr(d + '：' + e.message); }
+  }
+  panelFinish(errs.length ? `完成，${errs.length} 个失败` : '上传完成',
+    `${changed} 个新版本` + (same ? `，${same} 个内容未变化（未产生新版本）` : ''), !errs.length);
+  if (!errs.length) $('#note').value = '';
+  if (!$('#v-files').hidden) loadFiles();
+}
+function panelStart(title) {
+  $('#up').hidden = false;
+  $('#upClose').hidden = true;
+  $('#upErr').replaceChildren();
+  $('#upTitle').textContent = title;
+  $('#upCur').textContent = '';
+  $('#upBar').style.width = '0%';
+}
+function panelErr(msg) { $('#upErr').append(h('li', {}, msg)); }
+function panelFinish(title, detail, autoHide) {
+  $('#upTitle').textContent = title;
+  $('#upCur').textContent = detail;
+  $('#upBar').style.width = '100%';
+  $('#upClose').hidden = false;
+  if (autoHide) setTimeout(() => { if (!busy) $('#up').hidden = true; }, 6000);
+}
+$('#upClose').onclick = () => { $('#up').hidden = true; };
+
+// ---- administrator (page opened on the server machine): a fixed local folder mirrors the share ----
+let admin = null;      // { local, share } for the administrator; null for colleagues
+let localItems = null; // name -> local status of each entry in cwd (null while checking)
+let localSeq = 0;
+const LS = {
+  same: ['已同步', 'ok'], remote_new: ['未下载', 'down'], local_deleted: ['本地已删除', 'down'],
+  remote_changed: ['服务器有更新', 'down'], local_changed: ['本地有修改', 'up'], local_new: ['仅本地·未上传', 'up'],
+  remote_deleted: ['服务器已删除', 'muted'], conflict: ['冲突：两边都改了', 'bad'],
+};
+const DOWN = ['remote_new', 'local_deleted', 'remote_changed'], UP = ['local_new', 'local_changed'];
+
+async function loadLocal() {
+  const seq = ++localSeq;
+  try {
+    const d = await api('GET', '/local/status?' + enc({ path: cwd }));
+    if (seq !== localSeq) return;
+    localItems = d.items || {};
+    $('#localMsg').textContent = '';
+  } catch (e) {
+    if (seq !== localSeq) return;
+    localItems = {};
+    $('#localMsg').textContent = '无法比较本地文件：' + e.message;
+  }
+  renderRows();
+}
+function localCell(e, it) {
+  if (localItems === null) return h('span', { class: 'muted small' }, '检查中…');
+  if (!it) return h('span', { class: 'muted' }, '—');
+  if (!e.dir) { const [t, k] = LS[it.status] || [it.status, 'muted']; return h('span', { class: 'st ' + k }, t); }
+  const c = it.counts || {}, n = (ks) => ks.reduce((a, k) => a + (c[k] || 0), 0);
+  const out = [];
+  if (n(DOWN)) out.push(h('span', { class: 'st down' }, `${n(DOWN)} 个待下载`));
+  if (n(UP)) out.push(h('span', { class: 'st up' }, `${n(UP)} 个待上传`));
+  if (c.conflict) out.push(h('span', { class: 'st bad' }, `${c.conflict} 个冲突`));
+  if (!out.length) out.push(!it.local ? h('span', { class: 'st down' }, '未下载')
+    : !it.remote ? h('span', { class: 'st up' }, '仅本地·未上传') : h('span', { class: 'st ok' }, '已同步'));
+  return out;
+}
+// need reports what syncing an entry would do: files/folders to download or
+// upload, conflicts, and whether only the folder itself is missing on one side.
+function need(e, it) {
+  if (!it) return { down: 0, up: 0, bad: 0, mkLocal: false, mkRemote: false };
+  if (!e.dir) {
+    const s = it.status;
+    return { down: DOWN.includes(s) ? 1 : 0, up: UP.includes(s) ? 1 : 0, bad: s === 'conflict' ? 1 : 0 };
+  }
+  const c = it.counts || {}, n = (ks) => ks.reduce((a, k) => a + (c[k] || 0), 0);
+  return { down: n(DOWN), up: n(UP), bad: c.conflict || 0, mkLocal: !!(it.remote && !it.local), mkRemote: !!(it.local && !it.remote) };
+}
+// Download/upload buttons stay in place: highlighted with a count when there
+// is something to do, greyed out when local and server already agree.
+function syncBtns(p, label, k, checking) {
+  const canDown = !checking && (k.down > 0 || k.mkLocal), canUp = !checking && (k.up > 0 || k.mkRemote);
+  return [
+    h('button', { class: 'sm' + (canDown ? ' need-down' : ''), disabled: !canDown, onclick: () => syncOp('pull', p),
+      title: checking ? '正在比较…' : canDown ? `把服务器上的 ${k.down || ''} 个新文件/更新下载到本地` : '本地已是最新，无需下载' },
+      '⬇ ' + label.down + (k.down > 1 || (label.count && k.down) ? ` ${k.down}` : '')),
+    h('button', { class: 'sm' + (canUp ? ' need-up' : ''), disabled: !canUp, onclick: () => syncOp('push', p),
+      title: checking ? '正在比较…' : canUp ? `把本地 ${k.up || ''} 个新文件/修改上传到服务器` : '服务器已是最新，无需上传' },
+      '⬆ ' + label.up + (k.up > 1 || (label.count && k.up) ? ` ${k.up}` : '')),
+  ];
+}
+function adminOps(p, e, it) {
+  const k = need(e, it);
+  if (!e.dir && k.bad) return [h('button', { class: 'sm danger', onclick: () => resolve(p, 'local') }, '用本地版本'),
+    h('button', { class: 'sm danger', onclick: () => resolve(p, 'server') }, '用服务器版本')];
+  if (!e.dir && it && it.status === 'remote_deleted') return h('span', { class: 'muted small', title: '别人在服务器上删除了它；本地副本保留，需要时手动删除' }, '服务器已删除');
+  return syncBtns(p, { down: '下载', up: '上传', count: e.dir }, k, localItems === null);
+}
+function updateSyncBar() {
+  const pull = $('#pullDir'), push = $('#pushDir');
+  const t = { down: 0, up: 0, mkLocal: false, mkRemote: false };
+  for (const it of Object.values(localItems || {})) {
+    const k = need({ dir: !!it.dir }, it);
+    t.down += k.down; t.up += k.up;
+    t.mkLocal = t.mkLocal || !!k.mkLocal; t.mkRemote = t.mkRemote || !!k.mkRemote;
+  }
+  const checking = localItems === null, unknown = !!$('#localMsg').textContent; // on error let the user try anyway
+  pull.disabled = !unknown && (checking || !(t.down || t.mkLocal));
+  push.disabled = !unknown && (checking || !(t.up || t.mkRemote));
+  pull.textContent = '⬇ 下载本目录到本地' + (t.down ? `（${t.down}）` : '');
+  push.textContent = '⬆ 上传本目录的修改' + (t.up ? `（${t.up}）` : '');
+  pull.title = pull.disabled ? (checking ? '正在比较…' : '本地已是最新') : '';
+  push.title = push.disabled ? (checking ? '正在比较…' : '服务器已是最新') : '';
+}
+function syncOp(kind, p) {
+  if (!needName()) return;
+  const note = $('#note').value.trim();
+  busy++;
+  chain = chain.then(() => runSync(kind, p, note)).finally(() => busy--);
+}
+async function runSync(kind, p, note) {
+  const label = kind === 'pull' ? '下载到本地' : '上传本地修改';
+  panelStart(label + '：正在比较…');
+  let total = 0, summary = null;
+  const errs = [];
+  try {
+    const r = await fetch(`/local/${kind}?` + enc({ path: p, user: me, note }), { method: 'POST', headers: { 'X-Lanvault': '1' } });
+    if (!r.ok) { let j = {}; try { j = await r.json(); } catch {} throw new Error(j.error || `HTTP ${r.status}`); }
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (!line.trim()) continue;
+        const m = JSON.parse(line);
+        if (m.total !== undefined) total = m.total;
+        if (m.cur !== undefined) {
+          $('#upTitle').textContent = `${label} ${m.done + 1}/${total}`;
+          $('#upCur').textContent = m.cur;
+          $('#upBar').style.width = (100 * m.done / Math.max(1, total)).toFixed(1) + '%';
+        }
+        if (m.err) { errs.push(m.err); panelErr(m.err); }
+        if (m.summary) summary = m.summary;
+      }
+    }
+  } catch (e) { errs.push(e.message); panelErr(e.message); }
+  const s = summary || { ok: 0, conflicts: [] };
+  const parts = [(kind === 'pull' ? '已下载 ' : '已上传 ') + s.ok + ' 个文件'];
+  if (kind === 'pull' && s.localChanges) parts.push(`${s.localChanges} 个本地修改尚未上传`);
+  if (kind === 'push' && s.remoteChanges) parts.push(`${s.remoteChanges} 个服务器上的新文件/更新尚未下载`);
+  if (s.remoteDeleted) parts.push(`${s.remoteDeleted} 个文件已在服务器上删除（本地副本保留）`);
+  if (s.conflicts && s.conflicts.length) parts.push(`${s.conflicts.length} 个冲突，请在列表里选择保留哪一份`);
+  panelFinish(errs.length ? `${label}完成，${errs.length} 个失败` : `${label}完成`, parts.join('；'),
+    !errs.length && !(s.conflicts && s.conflicts.length));
+  if (kind === 'push' && !errs.length) $('#note').value = '';
+  if (!$('#v-files').hidden) loadFiles();
+}
+async function resolve(p, keep) {
+  if (!needName()) return;
+  const msg = keep === 'local'
+    ? `用你本地的「${p}」覆盖服务器上的版本？\n服务器上那一份会保留在版本历史里，可随时恢复。`
+    : `用服务器上的版本替换你本地的「${p}」？\n你本地的这一份会先备份到本地映射目录下的 .lanvault/本地备份 文件夹。`;
+  if (!confirm(msg)) return;
+  try {
+    const r = await api('POST', '/local/resolve?' + enc({ path: p, keep, user: me }));
+    if (r.backup) alert('你本地的文件已备份到：\n' + r.backup);
+  } catch (e) { alert('处理失败：' + e.message); }
+  loadFiles();
+}
+$('#pullDir').onclick = () => syncOp('pull', cwd);
+$('#pushDir').onclick = () => syncOp('push', cwd);
+$('#openLocal').onclick = () => api('POST', '/local/open?' + enc({ path: cwd })).catch((e) => alert(e.message));
+$('#openShare').onclick = () => api('POST', '/local/open?' + enc({ share: 1 })).catch((e) => alert(e.message));
+// ---- folder picker for the local mapping folder ----
+const pick = $('#pick');
+let pickCur = '';
+$('#localChange').onclick = () => { pick.showModal(); pickGo(admin.local || '', true); };
+$('#pickCancel').onclick = () => pick.close();
+$('#pickGo').onclick = () => pickGo($('#pickPath').value);
+$('#pickPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); pickGo($('#pickPath').value); } });
+async function pickGo(p, nearest) {
+  $('#pickErr').textContent = '';
+  let d;
+  try { d = await api('GET', '/local/dirs?' + enc(nearest ? { path: p, nearest: 1 } : { path: p })); }
+  catch (e) { $('#pickErr').textContent = e.message; return; }
+  pickCur = d.path;
+  $('#pickPath').value = d.path;
+  $('#pickPlaces').replaceChildren(...d.places.map((pl) => h('button', { class: 'sm', title: pl.path, onclick: () => pickGo(pl.path) }, pl.name)));
+  const list = $('#pickList');
+  list.replaceChildren();
+  if (!d.path) list.append(h('div', { class: 'empty' }, '从上面选一个位置开始'));
+  if (d.parent) list.append(h('button', { onclick: () => pickGo(d.parent) }, '↑ 上一级'));
+  for (const name of d.dirs) list.append(h('button', { onclick: () => pickGo(d.path + (/[\\/]$/.test(d.path) ? '' : (d.path.includes('\\') ? '\\' : '/')) + name) }, '📁 ', name));
+  if (d.path && !d.dirs.length) list.append(h('div', { class: 'empty' }, '（没有子文件夹）'));
+  $('#pickOk').disabled = !d.path;
+  $('#pickNew').disabled = !d.path;
+}
+$('#pickNew').onclick = async () => {
+  const name = (prompt('在 ' + pickCur + ' 下新建文件夹，名称：', 'LanVault') || '').trim();
+  if (!name) return;
+  try { pickGo((await api('POST', '/local/dirs?' + enc({ path: pickCur, name }))).path); }
+  catch (e) { $('#pickErr').textContent = e.message; }
+};
+$('#pickOk').onclick = async () => {
+  if (!pickCur) return;
+  try { admin.local = (await api('POST', '/local/config?' + enc({ local: pickCur }))).local; }
+  catch (e) { $('#pickErr').textContent = e.message; return; }
+  $('#localPath').textContent = admin.local;
+  pick.close();
+  loadFiles();
+};
+
+// ---- rules notice (edited by the administrator, shown to everyone) ----
+let notice = null; // last notice shown; null until the first load
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+async function loadNotice() {
+  let n;
+  try { n = await api('GET', '/api/notice'); } catch { return; } // offline: keep what is shown
+  n = { text: n.text || '', time: n.time || 0, user: n.user || '' };
+  $('#noticeAdd').hidden = !!n.text || !admin; // the role may be known only now
+  if (notice && n.time === notice.time && n.text === notice.text) return;
+  const live = notice !== null; // changed while the page was open
+  notice = n;
+  renderNotice(live);
+}
+function renderNotice(live) {
+  const box = $('#notice'), has = !!notice.text;
+  box.hidden = !has;
+  $('#noticeAdd').hidden = has || !admin;
+  if (!has) return;
+  $('#noticeBody').textContent = notice.text;
+  $('#noticeMeta').textContent = (notice.user ? notice.user + ' · ' : '') + '更新于 ' + fmtTime(notice.time, true);
+  const seen = Number(lsGet('lanvault.noticeSeen') || 0);
+  $('#noticeNew').hidden = !(seen && notice.time > seen);
+  lsSet('lanvault.noticeSeen', String(notice.time));
+  const folded = lsGet('lanvault.noticeFolded') === String(notice.time); // a new version unfolds itself
+  box.classList.toggle('folded', folded);
+  $('#noticeFold').textContent = folded ? '展开' : '收起';
+  if (live) { box.classList.remove('flash'); void box.offsetWidth; box.classList.add('flash'); }
+}
+$('#noticeFold').onclick = () => {
+  const folded = !$('#notice').classList.contains('folded');
+  lsSet('lanvault.noticeFolded', folded ? String(notice.time) : '');
+  $('#notice').classList.toggle('folded', folded);
+  $('#noticeFold').textContent = folded ? '展开' : '收起';
+  $('#noticeNew').hidden = true;
+};
+const noticeDlg = $('#noticeDlg');
+const editNotice = () => { $('#noticeText').value = notice ? notice.text : ''; $('#noticeErr').textContent = ''; noticeDlg.showModal(); $('#noticeText').focus(); };
+$('#noticeEdit').onclick = editNotice;
+$('#noticeAddBtn').onclick = editNotice;
+$('#noticeCancel').onclick = () => noticeDlg.close();
+$('#noticeSave').onclick = async () => {
+  try { await api('POST', '/api/notice?' + enc({ user: me || '管理员' }), $('#noticeText').value); }
+  catch (e) { $('#noticeErr').textContent = '保存失败：' + e.message; return; }
+  noticeDlg.close();
+  loadNotice();
+};
+setInterval(loadNotice, 20000);
+window.addEventListener('focus', loadNotice);
+window.addEventListener('focus', () => { if (admin && !$('#v-files').hidden && !busy) loadLocal(); });
+
+// ---- activity ----
+function commonDir(paths) {
+  let parts = parent(paths[0]).split('/').filter(Boolean);
+  for (const p of paths.slice(1)) {
+    const q = parent(p).split('/');
+    let i = 0;
+    while (i < parts.length && parts[i] === q[i]) i++;
+    parts = parts.slice(0, i);
+  }
+  return parts.join('/');
+}
+function fileList(paths, extra) {
+  return h('details', {}, h('summary', {}, '查看文件列表'),
+    h('ul', {}, paths.slice(0, 1000).map((p, i) => h('li', {}, p, extra ? extra(i) : null))));
+}
+async function loadActivity() {
+  const box = $('#feed');
+  box.replaceChildren(h('div', { class: 'empty' }, '加载中…'));
+  let list;
+  try { list = (await api('GET', '/api/activity')).items; }
+  catch (e) { box.replaceChildren(h('div', { class: 'empty' }, '出错了：' + e.message)); return; }
+  const groups = [];
+  for (const e of list) {
+    const g = groups[groups.length - 1];
+    if (g && e.batch && g.batch === e.batch && g.act === e.act && g.user === e.user) g.items.push(e);
+    else groups.push({ batch: e.batch, act: e.act, user: e.user, note: e.note, time: e.time, items: [e] });
+  }
+  box.replaceChildren();
+  if (!groups.length) box.append(h('div', { class: 'empty' }, '还没有任何动态'));
+  for (const g of groups) {
+    const paths = g.items.map((i) => i.path);
+    const one = paths.length === 1;
+    const where = one ? parent(paths[0]) : commonDir(paths);
+    box.append(h('div', { class: 'row' },
+      h('div', { class: 'when' }, fmtTime(g.time)),
+      h('div', { class: 'what' },
+        h('b', {}, g.user || '未知'), ' ', VERB[g.act] || g.act, ' ',
+        g.act === 'notice' ? null : one ? h('a', { href: dirHref(where) }, paths[0])
+          : [`${paths.length} 个文件，位于 `, h('a', { href: dirHref(where) }, (where || '根目录') + '/')],
+        g.note ? h('div', { class: 'muted' }, '说明：' + g.note) : null,
+        one ? null : fileList(paths))));
+  }
+}
+
+// ---- trash ----
+async function loadTrash() {
+  const box = $('#trash');
+  box.replaceChildren(h('div', { class: 'empty' }, '加载中…'));
+  let d;
+  try { d = await api('GET', '/api/trash'); }
+  catch (e) { box.replaceChildren(h('div', { class: 'empty' }, '出错了：' + e.message)); return; }
+  const groups = d.groups || [], canPurge = !!d.canPurge;
+  box.replaceChildren();
+  if (!groups.length) { box.append(h('div', { class: 'empty' }, '回收站是空的')); return; }
+  box.append(h('div', { class: 'row' },
+    h('div', { class: 'what' }, h('b', {}, `回收站里共 ${d.files} 个文件，占用 ${fmtSize(d.bytes || 0)}`), '（含它们的历史版本）',
+      canPurge ? null : h('div', { class: 'muted small' }, '彻底删除只能由管理员在服务器本机操作')),
+    canPurge ? h('div', {}, h('button', { class: 'sm danger', onclick: () => purge({ all: 1 }, `回收站里的全部 ${d.files} 个文件`, d.bytes, true) }, '清空回收站')) : null));
+  for (const g of groups) {
+    const one = g.files.length === 1;
+    const what = one ? `「${g.files[0].path}」` : `「${g.target}」中的 ${g.files.length} 个文件`;
+    box.append(h('div', { class: 'row' },
+      h('div', { class: 'when' }, fmtTime(g.time)),
+      h('div', { class: 'what' },
+        h('b', {}, g.user || '未知'), ' 删除了 ', one ? g.files[0].path : `「${g.target}」中的 ${g.files.length} 个文件`,
+        h('span', { class: 'muted' }, one ? `（${fmtSize(g.files[0].size)}，连同历史版本占用 ${fmtSize(g.bytes || 0)}）` : `（占用 ${fmtSize(g.bytes || 0)}）`),
+        one ? null : fileList(g.files.map((f) => f.path), (i) => [' ',
+          h('button', { class: 'link small', onclick: () => undelete({ path: g.files[i].path }) }, '恢复'),
+          canPurge ? [' ', h('button', { class: 'link small danger', onclick: () => purge({ path: g.files[i].path }, `「${g.files[i].path}」`, g.files[i].bytes) }, '彻底删除')] : null])),
+      h('div', { class: 'ops' },
+        h('button', { class: 'sm primary', onclick: () => undelete({ batch: g.batch }) }, one ? '恢复' : '全部恢复'),
+        canPurge ? h('button', { class: 'sm danger', onclick: () => purge({ batch: g.batch }, what, g.bytes) }, '彻底删除') : null)));
+  }
+}
+// purge permanently deletes from the trash (administrator only; cannot be undone).
+async function purge(o, what, bytes, all) {
+  if (!needName()) return;
+  const msg = `彻底删除${what}？\n会连同它们的全部历史版本一起删除，释放约 ${fmtSize(bytes || 0)}。\n此操作无法撤销。`;
+  if (all) { if ((prompt(msg + '\n\n确认请输入「清空」两个字：') || '').trim() !== '清空') return; }
+  else if (!confirm(msg)) return;
+  try {
+    const r = await api('POST', '/api/purge?' + enc({ ...o, user: me }));
+    alert(`已彻底删除 ${r.purged} 个文件，释放 ${fmtSize(r.freed)}。`);
+  } catch (e) { alert('彻底删除失败：' + e.message); }
+  loadTrash();
+}
+async function undelete(o) {
+  if (!needName()) return;
+  try {
+    const r = await api('POST', '/api/undelete?' + enc({ ...o, user: me }));
+    if (r.errors && r.errors.length) alert('部分文件恢复失败：\n' + r.errors.join('\n'));
+  } catch (e) { alert('恢复失败：' + e.message); }
+  loadTrash();
+}
+
+(async () => {
+  try {
+    admin = await api('GET', '/local/info');
+    if (!admin.available) throw new Error('colleague');
+    document.body.classList.add('admin');
+    $('#localPath').textContent = admin.local || '（未设置）';
+  } catch { admin = null; }
+  route();
+  loadNotice();
+})();
+</script>
+</body>
+</html>
