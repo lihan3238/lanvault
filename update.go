@@ -19,6 +19,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -118,30 +119,106 @@ func (r *release) asset(name string) string {
 	return ""
 }
 
-func fetch(ctx context.Context, url string, max int64) ([]byte, error) {
+// netError means GitHub could not be reached (worth retrying through a proxy).
+type netError struct{ error }
+
+func fetch(ctx context.Context, c *http.Client, url string, max int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "lanvault/"+version)
 	req.Header.Set("Accept", "application/vnd.github+json, application/octet-stream")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
-		return nil, errors.New("连不上 GitHub")
+		return nil, netError{errors.New("连不上 GitHub")}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("GitHub 返回 %s", resp.Status)
+		return nil, netError{fmt.Errorf("GitHub 返回 %s", resp.Status)}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
-	if err == nil && int64(len(b)) > max {
-		err = errors.New("文件过大")
+	if err != nil {
+		return nil, netError{errors.New("下载中断")}
 	}
-	return b, err
+	if int64(len(b)) > max {
+		return nil, errors.New("文件过大")
+	}
+	return b, nil
 }
 
-func latestRelease(ctx context.Context) (*release, error) {
-	b, err := fetch(ctx, releaseURL, 1<<20)
+// systemProxy finds the proxy set in the operating system's settings
+// (Windows Internet settings, macOS network settings); nil if none.
+var systemProxy = detectSystemProxy
+
+// viaProxyOnFailure runs an update step directly and, if GitHub could not be
+// reached and the system has a proxy configured, once more through that proxy.
+// Only update traffic uses it; the signature check still applies.
+func viaProxyOnFailure[T any](f func(*http.Client) (T, error)) (T, error) {
+	v, err := f(http.DefaultClient)
+	var ne netError
+	if errors.As(err, &ne) {
+		if p := systemProxy(); p != nil {
+			log.Printf("直连 GitHub 失败，改用系统代理 %s 重试", p.Host)
+			return f(&http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(p)}})
+		}
+	}
+	return v, err
+}
+
+// parseProxyServer reads a Windows ProxyServer value: "host:port", or
+// per-protocol "http=host:port;https=host:port;socks=host:port".
+func parseProxyServer(v string) *url.URL {
+	pick := strings.TrimSpace(v)
+	if strings.Contains(pick, "=") {
+		m := map[string]string{}
+		for _, part := range strings.Split(pick, ";") {
+			if k, val, ok := strings.Cut(part, "="); ok {
+				m[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(val)
+			}
+		}
+		switch {
+		case m["https"] != "":
+			pick = m["https"]
+		case m["http"] != "":
+			pick = m["http"]
+		case m["socks"] != "":
+			pick = "socks5://" + m["socks"]
+		default:
+			return nil
+		}
+	}
+	if pick == "" {
+		return nil
+	}
+	if !strings.Contains(pick, "://") {
+		pick = "http://" + pick
+	}
+	u, err := url.Parse(pick)
+	if err != nil || u.Host == "" {
+		return nil
+	}
+	return u
+}
+
+// parseScutil reads the output of macOS "scutil --proxy".
+func parseScutil(out string) *url.URL {
+	kv := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(line, " : "); ok {
+			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	for _, p := range [][2]string{{"HTTPS", "http"}, {"HTTP", "http"}, {"SOCKS", "socks5"}} {
+		if kv[p[0]+"Enable"] == "1" && kv[p[0]+"Proxy"] != "" && kv[p[0]+"Port"] != "" {
+			return &url.URL{Scheme: p[1], Host: net.JoinHostPort(kv[p[0]+"Proxy"], kv[p[0]+"Port"])}
+		}
+	}
+	return nil
+}
+
+func latestRelease(ctx context.Context, c *http.Client) (*release, error) {
+	b, err := fetch(ctx, c, releaseURL, 1<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -168,12 +245,9 @@ func verified(tag string, sums, sig []byte, name string) (string, error) {
 	return "", errors.New("这个版本没有适合本系统的程序")
 }
 
-// check asks GitHub for the latest release (at most once an hour unless forced).
-func (u *updater) check(ctx context.Context, force bool) (*release, error) {
-	if !force && time.Since(u.checked) < time.Hour {
-		return &release{Tag: u.latest}, nil
-	}
-	r, err := latestRelease(ctx)
+// latest asks GitHub for the newest release and remembers the answer.
+func (u *updater) latestRelease(ctx context.Context, c *http.Client) (*release, error) {
+	r, err := latestRelease(ctx, c)
 	u.checked = time.Now()
 	if err != nil {
 		u.lastErr = err.Error()
@@ -183,12 +257,23 @@ func (u *updater) check(ctx context.Context, force bool) (*release, error) {
 	return r, nil
 }
 
+// check refreshes what the admin page shows, at most once an hour unless forced.
+func (u *updater) check(ctx context.Context, force bool) {
+	if force || time.Since(u.checked) >= time.Hour {
+		viaProxyOnFailure(func(c *http.Client) (*release, error) { return u.latestRelease(ctx, c) })
+	}
+}
+
 // install downloads, verifies and swaps in the latest release. Callers hold u.mu.
 func (u *updater) install(ctx context.Context) (string, error) {
 	if devBuild() {
 		return "", errors.New("开发版不自动更新")
 	}
-	r, err := u.check(ctx, true)
+	return viaProxyOnFailure(func(c *http.Client) (string, error) { return u.installWith(ctx, c) })
+}
+
+func (u *updater) installWith(ctx context.Context, c *http.Client) (string, error) {
+	r, err := u.latestRelease(ctx, c)
 	if err != nil {
 		return "", err
 	}
@@ -200,11 +285,11 @@ func (u *updater) install(ctx context.Context) (string, error) {
 	if binURL == "" || sumsURL == "" || sigURL == "" {
 		return "", fmt.Errorf("%s 缺少 %s 或签名文件", r.Tag, name)
 	}
-	sums, err := fetch(ctx, sumsURL, 64<<10)
+	sums, err := fetch(ctx, c, sumsURL, 64<<10)
 	if err != nil {
 		return "", err
 	}
-	sig, err := fetch(ctx, sigURL, 4<<10)
+	sig, err := fetch(ctx, c, sigURL, 4<<10)
 	if err != nil {
 		return "", err
 	}
@@ -212,7 +297,7 @@ func (u *updater) install(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	bin, err := fetch(ctx, binURL, 256<<20)
+	bin, err := fetch(ctx, c, binURL, 256<<20)
 	if err != nil {
 		return "", err
 	}

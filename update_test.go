@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +24,14 @@ import (
 // restores the real settings afterwards. served, if set, replaces what is
 // actually downloaded, as an attacker would after signing.
 func withRelease(t *testing.T, tag string, files, served map[string][]byte, signWith ed25519.PrivateKey, signTag string) {
+	t.Helper()
+	withReleaseAt(t, "", tag, files, served, signWith, signTag)
+}
+
+// withReleaseAt is withRelease with the release's URLs on host base (e.g. a
+// name only a proxy can reach); it returns the fake server, which also works
+// as that proxy.
+func withReleaseAt(t *testing.T, base, tag string, files, served map[string][]byte, signWith ed25519.PrivateKey, signTag string) *httptest.Server {
 	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	if signWith == nil {
@@ -40,10 +49,13 @@ func withRelease(t *testing.T, tag string, files, served map[string][]byte, sign
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	if base == "" {
+		base = srv.URL
+	}
 	assets := []map[string]string{}
 	serve := func(name string, b []byte) {
 		mux.HandleFunc("/dl/"+name, func(w http.ResponseWriter, r *http.Request) { w.Write(b) })
-		assets = append(assets, map[string]string{"name": name, "browser_download_url": srv.URL + "/dl/" + name})
+		assets = append(assets, map[string]string{"name": name, "browser_download_url": base + "/dl/" + name})
 	}
 	if served == nil {
 		served = files
@@ -57,8 +69,9 @@ func withRelease(t *testing.T, tag string, files, served map[string][]byte, sign
 		json.NewEncoder(w).Encode(map[string]any{"tag_name": tag, "assets": assets})
 	})
 	oldURL, oldKey, oldVersion := releaseURL, updateKey, version
-	releaseURL, updateKey, version = srv.URL+"/latest", base64.StdEncoding.EncodeToString(pub), "1.1.0"
+	releaseURL, updateKey, version = base+"/latest", base64.StdEncoding.EncodeToString(pub), "1.1.0"
 	t.Cleanup(func() { releaseURL, updateKey, version = oldURL, oldKey, oldVersion })
+	return srv
 }
 
 func TestVersions(t *testing.T) {
@@ -143,5 +156,51 @@ func TestUpdateInstallsAVerifiedRelease(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(selfPath); string(got) != string(prog) {
 		t.Fatal("a broken update replaced the program")
+	}
+}
+
+func TestSystemProxySettings(t *testing.T) {
+	for v, want := range map[string]string{
+		"127.0.0.1:7890":                         "http://127.0.0.1:7890",
+		"http=10.0.0.1:3128;https=10.0.0.2:3129": "http://10.0.0.2:3129",
+		"socks=127.0.0.1:1080":                   "socks5://127.0.0.1:1080",
+		"ftp=10.0.0.1:21":                        "",
+		"":                                       "",
+	} {
+		got := ""
+		if u := parseProxyServer(v); u != nil {
+			got = u.String()
+		}
+		if got != want {
+			t.Errorf("Windows ProxyServer %q: got %q, want %q", v, got, want)
+		}
+	}
+	mac := "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 1\n  HTTPSPort : 7890\n  HTTPSProxy : 127.0.0.1\n}"
+	if u := parseScutil(mac); u == nil || u.String() != "http://127.0.0.1:7890" {
+		t.Errorf("macOS scutil: %v", u)
+	}
+	if u := parseScutil("<dictionary> {\n  HTTPSEnable : 0\n}"); u != nil {
+		t.Errorf("disabled macOS proxy used: %v", u)
+	}
+}
+
+func TestUpdateRetriesThroughSystemProxy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the stand-in program")
+	}
+	// The release lives on a name nothing resolves; only the "proxy" serves it.
+	proxy := withReleaseAt(t, "http://github.invalid", "v1.2.0", map[string][]byte{assetName(): []byte("#!/bin/sh\necho 1.2.0\n")}, nil, nil, "")
+	oldProxy, oldSelf := systemProxy, selfPath
+	t.Cleanup(func() { systemProxy, selfPath = oldProxy, oldSelf })
+	selfPath = filepath.Join(t.TempDir(), "lanvault")
+	os.WriteFile(selfPath, []byte("old program"), 0o755)
+
+	systemProxy = func() *url.URL { return nil }
+	if _, err := (&updater{}).install(context.Background()); err == nil {
+		t.Fatal("without a proxy the unreachable release should fail")
+	}
+	systemProxy = func() *url.URL { u, _ := url.Parse(proxy.URL); return u }
+	if tag, err := (&updater{}).install(context.Background()); err != nil || tag != "v1.2.0" {
+		t.Fatalf("retry through the system proxy: %q %v", tag, err)
 	}
 }
