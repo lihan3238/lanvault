@@ -37,17 +37,24 @@
 
 ## 示例
 
-上传，并防止覆盖别人的新版本：
+上传，并防止覆盖别人的新版本（成功时输出 `{"changed":true}`，否则输出 `{"error":"原因"}`）：
 
 ```
-curl -fsS --fail-with-body -T 报价单.xlsx -H "X-Lanvault: 1" \
-  "http://192.168.1.23:8080/api/upload?path=%E6%8A%A5%E4%BB%B7%E5%8D%95.xlsx&user=script&note=nightly&base=<hash>"
+curl -sS -T - -H "X-Lanvault: 1" \
+  "http://192.168.1.23:8080/api/upload?path=%E6%8A%A5%E4%BB%B7%E5%8D%95.xlsx&user=script&note=nightly&base=<hash>" < 报价单.xlsx
 ```
 
 下载当前版本：
 
 ```
-curl -fsS -o 报价单.xlsx "http://192.168.1.23:8080/f/%E6%8A%A5%E4%BB%B7%E5%8D%95.xlsx"
+curl -fsS "http://192.168.1.23:8080/f/%E6%8A%A5%E4%BB%B7%E5%8D%95.xlsx" > 报价单.xlsx
 ```
 
-Windows PowerShell 里请用 `curl.exe`（`curl` 在那里是另一个命令的别名）。
+这两条命令在 Linux、macOS 的终端和 Windows 的 Git Bash（Git for Windows 自带的命令行）里都能用。本地文件由命令行打开（`<`、`>`），而不是作为参数交给 curl：Windows 上的 curl.exe 按系统代码页（code page，旧式字符编码设置）读参数，在很多电脑上打不开中文路径。
+
+Windows PowerShell 里请用它自带的命令：
+
+```
+Invoke-RestMethod -Method Put -Headers @{'X-Lanvault'='1'} -Uri '上面的上传地址' -Body ([IO.File]::ReadAllBytes("$PWD\报价单.xlsx"))
+[IO.File]::WriteAllBytes("$PWD\报价单.xlsx", (Invoke-WebRequest -UseBasicParsing -Uri '上面的下载地址').RawContentStream.ToArray())
+```

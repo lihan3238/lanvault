@@ -2,7 +2,7 @@
 // Code can use the share: POST /mcp over Streamable HTTP, plain JSON replies.
 // It serves the stateless 2026-07-28 revision and, for older clients, the
 // initialize-based 2025 revisions. Tools only. Results are short text lines to
-// keep token cost low, and file bytes travel by curl, not through the chat.
+// keep token cost low, and file bytes travel by shell command, not through the chat.
 package main
 
 import (
@@ -173,7 +173,7 @@ func mcpServerInfo() map[string]string {
 
 func (s *Store) mcpInstructions() string {
 	b := `LanVault: the team's LAN file share; every overwrite keeps the old version.
-Paths are relative to the share root, with "/". Before overwriting, read the file and pass its vN as base_version; the write is refused if someone saved a newer version. Give each write a short note in the team's language. For binary or large files, use local_file and run the returned curl command. delete moves to the recycle bin; restore undoes it.`
+Paths are relative to the share root, with "/". Before overwriting, read the file and pass its vN as base_version; the write is refused if someone saved a newer version. Give each write a short note in the team's language. For binary or large files, use local_file and run the returned line for your shell. delete moves to the recycle bin; restore undoes it.`
 	if n := s.notice(); n.Text != "" {
 		b += "\n\nTeam rules (follow them):\n" + limit(n.Text, 2500)
 	}
@@ -212,10 +212,10 @@ var mcpTools = []map[string]any{
 	mcpTool("list", "List a folder: each file's current version, author and note. query searches names in all subfolders; deleted lists the recycle bin.",
 		map[string]any{"path": str("Folder; empty = root."), "query": str("Name fragment, case-insensitive."), "deleted": map[string]any{"type": "boolean"}},
 		nil, readOnly),
-	mcpTool("read", "Read a text file (up to 32 KB) with its version vN. For binary or larger files, or with local_file, returns a curl command that saves it locally.",
+	mcpTool("read", "Read a text file (up to 32 KB) with its version vN. For binary or larger files, or with local_file, returns a shell command that saves it locally.",
 		map[string]any{"path": str(""), "version": str(`e.g. "v2"; default: current.`), "local_file": str("Save to this local path.")},
 		[]string{"path"}, readOnly),
-	mcpTool("write", "Save a new version. Give content (text) or local_file (returns a curl upload command). Overwriting needs base_version = the vN you read; omit it only for new files.",
+	mcpTool("write", "Save a new version. Give content (text) or local_file (returns a shell upload command). Overwriting needs base_version = the vN you read; omit it only for new files.",
 		map[string]any{"path": str(""), "note": str("One line, shown in history."), "content": str(""), "local_file": str(""), "base_version": str(`e.g. "v3".`)},
 		[]string{"path", "note"}, additive),
 	mcpTool("history", "A file's versions, newest first.",
@@ -351,9 +351,9 @@ func (s *Store) missing(rel string) error {
 	return fmt.Errorf("no such file: %s (use list to find it)", rel)
 }
 
-// ---------- signed links for curl ----------
+// ---------- signed links for shell transfers ----------
 
-// link builds an absolute URL for curl; with a password set it carries a
+// link builds an absolute URL for a shell transfer; with a password set it carries a
 // signature valid for 15 minutes for exactly this resource, so the password
 // itself never appears in the conversation.
 func (s *Store) link(r *http.Request, p string, q url.Values, resource string) string {
@@ -408,14 +408,39 @@ func (s *Store) signedOK(r *http.Request) bool {
 	return hmac.Equal([]byte(sig), []byte(s.mac(res, exp)))
 }
 
-func quoteLocal(p string) (string, error) {
-	if p == "" || strings.ContainsAny(p, "\"\r\n") {
-		return "", errors.New("local_file must be a plain path without quotes or line breaks")
+func checkLocal(p string) error {
+	if p == "" || strings.ContainsAny(p, "\x00\r\n") {
+		return errors.New("local_file must be a path on one line")
 	}
-	return `"` + p + `"`, nil
+	return nil
 }
 
-const curlTail = "\n(PowerShell: curl.exe)"
+// Transfer commands for the agent's own shell: bash/zsh on Linux, macOS and
+// Git Bash on Windows, or PowerShell. The shell, not curl, opens the local
+// file: curl.exe on Windows gets its arguments in the system code page, which
+// often cannot spell a Chinese path. Paths and URLs (a file name may keep a $
+// in the link) are single-quoted per shell, so any name works as typed.
+// PowerShell reads and writes the file through .NET because -InFile and
+// -OutFile treat [ ] as wildcards; the download writes nothing if it fails.
+func shQuote(p string) string { return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'" }
+
+// PowerShell also ends a single-quoted string at the typographic quotes ‘ ’ ‚ ‛.
+var psQuoter = strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019", "\u201a", "\u201a\u201a", "\u201b", "\u201b\u201b")
+
+func psQuote(p string) string { return "'" + psQuoter.Replace(p) + "'" }
+
+// psPath is the absolute path .NET needs, relative to PowerShell's location.
+func psPath(p string) string { return "[IO.Path]::Combine($PWD.ProviderPath, " + psQuote(p) + ")" }
+
+func downloadCmds(u, file string) string {
+	return fmt.Sprintf("bash/zsh:   curl -fsS %s > %s && mv -f %s %s\nPowerShell: $r = Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri %s; [IO.File]::WriteAllBytes(%s, $r.RawContentStream.ToArray())",
+		shQuote(u), shQuote(file+".part"), shQuote(file+".part"), shQuote(file), psQuote(u), psPath(file))
+}
+
+func uploadCmds(u, file string) string {
+	return fmt.Sprintf("bash/zsh:   curl -sS -T - -H 'X-Lanvault: 1' %s < %s\nPowerShell: Invoke-RestMethod -Method Put -Headers @{'X-Lanvault'='1'} -Uri %s -Body ([IO.File]::ReadAllBytes(%s))",
+		shQuote(u), shQuote(file), psQuote(u), psPath(file))
+}
 
 // ---------- the tools ----------
 
@@ -543,15 +568,14 @@ func (s *Store) toolRead(r *http.Request, a toolArgs) (string, error) {
 	head := fmt.Sprintf("%s  v%d%s  %s  %s  %s", rel, n, map[bool]string{true: " (current)"}[n == cur],
 		humanSize(fi.Size()), stamp(e.Time), byLine(e.User, e.Note))
 	if a.LocalFile != "" {
-		dst, err := quoteLocal(a.LocalFile)
-		if err != nil {
+		if err := checkLocal(a.LocalFile); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%s\ncurl -fsS -o %s \"%s\"%s", head, dst, dl, curlTail), nil
+		return head + "\nSave it with:\n" + downloadCmds(dl, a.LocalFile), nil
 	}
 	data, _ := io.ReadAll(io.LimitReader(f, readInlineMax+1))
 	if len(data) > readInlineMax || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return fmt.Sprintf("%s\nBinary or over 32 KB; download with:\ncurl -fsS -o \"%s\" \"%s\"%s", head, saveAs, dl, curlTail), nil
+		return head + "\nBinary or over 32 KB; download with:\n" + downloadCmds(dl, saveAs), nil
 	}
 	return head + "\n---\n" + string(data), nil
 }
@@ -597,12 +621,11 @@ func (s *Store) toolWrite(r *http.Request, a toolArgs) (string, error) {
 	user := mcpUser(r)
 
 	if a.LocalFile != "" {
-		src, err := quoteLocal(a.LocalFile)
-		if err != nil {
+		if err := checkLocal(a.LocalFile); err != nil {
 			return "", err
 		}
 		up := s.link(r, "/api/upload", url.Values{"path": {rel}, "note": {note}, "user": {user}, "base": {base}}, "u:"+rel)
-		return fmt.Sprintf("Upload with (prints {\"changed\":true}; fails if someone saved a newer version meanwhile):\ncurl -fsS --fail-with-body -T %s -H \"X-Lanvault: 1\" \"%s\"%s", src, up, curlTail), nil
+		return "Upload with (prints {\"changed\":true}, or {\"error\":...} e.g. if someone saved a newer version meanwhile):\n" + uploadCmds(up, a.LocalFile), nil
 	}
 
 	tmp, sum, err := s.spool(strings.NewReader(*a.Content))

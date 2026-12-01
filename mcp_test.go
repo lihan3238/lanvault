@@ -102,9 +102,9 @@ func rpcCode(m map[string]any) float64 {
 	return c
 }
 
-var curlURL = regexp.MustCompile(`"(http://[^"]+)"`)
+var curlURL = regexp.MustCompile(`'(http://[^']+)'`)
 
-// runCurl does what the returned curl command would do: download, or upload a file.
+// runCurl does what the returned command would do: download, or upload a file.
 func runCurl(t *testing.T, text string, upload []byte) (int, string) {
 	t.Helper()
 	m := curlURL.FindStringSubmatch(text)
@@ -244,7 +244,7 @@ func TestMCPToolsWorkflow(t *testing.T) {
 	c.fails("activity", map[string]any{"since": "yesterday"}, "since must look like")
 }
 
-func TestMCPFilesTravelByCurl(t *testing.T) {
+func TestMCPFilesTravelByShellCommand(t *testing.T) {
 	for _, pass := range []string{"", "暗号"} {
 		e := newEnvPass(t, pass)
 		c := e.mcpClient(true)
@@ -255,12 +255,12 @@ func TestMCPFilesTravelByCurl(t *testing.T) {
 		os.MkdirAll(e.s.abs("图纸"), 0o755)
 		os.WriteFile(e.s.abs("图纸/总图.dwg"), bin, 0o644)
 
-		out := c.ok("read", map[string]any{"path": "图纸/总图.dwg"}, "Binary or over 32 KB", `curl -fsS -o "总图.dwg"`)
+		out := c.ok("read", map[string]any{"path": "图纸/总图.dwg"}, "Binary or over 32 KB", `> '总图.dwg.part' && mv -f '总图.dwg.part' '总图.dwg'`, `WriteAllBytes([IO.Path]::Combine($PWD.ProviderPath, '总图.dwg')`)
 		if code, body := runCurl(t, out, nil); code != 200 || body != string(bin) {
 			t.Fatalf("pass=%q: download link: %d %q", pass, code, body)
 		}
 		up := c.ok("write", map[string]any{"path": "图纸/总图.dwg", "local_file": `D:\work\总图.dwg`, "note": "改出入口", "base_version": "v1"},
-			`-T "D:\work\总图.dwg"`, `-H "X-Lanvault: 1"`)
+			`< 'D:\work\总图.dwg'`, `ReadAllBytes([IO.Path]::Combine($PWD.ProviderPath, 'D:\work\总图.dwg'))`, `-H 'X-Lanvault: 1'`)
 		if code, body := runCurl(t, up, []byte("new drawing")); code != 200 || !strings.Contains(body, `"changed":true`) {
 			t.Fatalf("pass=%q: upload link: %d %s", pass, code, body)
 		}
@@ -270,7 +270,7 @@ func TestMCPFilesTravelByCurl(t *testing.T) {
 		if code, _ := runCurl(t, up, []byte("stale")); code != http.StatusConflict {
 			t.Fatalf("pass=%q: reusing a stale upload command must conflict, got %d", pass, code)
 		}
-		old := c.ok("read", map[string]any{"path": "图纸/总图.dwg", "version": "v1", "local_file": "/tmp/old.dwg"}, `-o "/tmp/old.dwg"`)
+		old := c.ok("read", map[string]any{"path": "图纸/总图.dwg", "version": "v1", "local_file": "/tmp/old.dwg"}, `> '/tmp/old.dwg.part'`)
 		if code, body := runCurl(t, old, nil); code != 200 || body != string(bin) {
 			t.Fatalf("pass=%q: old version link: %d", pass, code)
 		}
@@ -279,7 +279,7 @@ func TestMCPFilesTravelByCurl(t *testing.T) {
 				t.Fatal("links must be signed and never contain the password")
 			}
 			tampered := strings.Replace(curlURL.FindStringSubmatch(out)[1], "%E6%80%BB", "%E6%80%BC", 1)
-			if code, _ := runCurl(t, `"`+tampered+`"`, nil); code != http.StatusUnauthorized {
+			if code, _ := runCurl(t, "'"+tampered+"'", nil); code != http.StatusUnauthorized {
 				t.Fatalf("a signature must only open its own file, got %d", code)
 			}
 			if code, _ := c.rpc("tools/list", nil, map[string]string{"Authorization": "Basic eDp3cm9uZw=="}); code != http.StatusUnauthorized {

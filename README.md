@@ -107,7 +107,7 @@ claude mcp add --transport http lanvault "http://192.168.1.23:8080/mcp?user=小�
 
 - **省**：工具只返回精简的文本行，不返回大段 JSON（一种数据格式）。智能体启动时只加载工具名和不到 1000 字的使用说明，完整的工具定义需要时才加载。
 - **不误覆盖**：覆盖已有文件时，必须带上刚读到的版本号（如 `v3`）。期间同事改过就拒绝写入，并提示先合并。
-- **大文件不进对话**：二进制或大文件只返回一条编码好的 curl（命令行传输工具）命令，文件直接在智能体所在的电脑和服务器之间传输。服务器有密码时，命令里带一个 15 分钟内有效、只对这一个文件有效的签名，不暴露密码。
+- **大文件不进对话**：二进制或大文件只返回编码好的传输命令：bash/zsh（Linux、macOS 和 Windows 上 Git Bash 的命令行）用 curl（命令行传输工具），PowerShell 用它自带的命令。文件直接在智能体所在的电脑和服务器之间传输，中文路径、带引号或方括号的文件名都能直接用。服务器有密码时，命令里带一个 15 分钟内有效、只对这一个文件有效的签名，不暴露密码。
 - **守规矩**：管理员发布的「文件管理规范」会在智能体连接时自动告诉它。
 - **兼容新旧客户端**：支持 MCP 最新的 2026-07-28 版（无状态），也支持更早的 2025 版客户端。
 
@@ -202,7 +202,7 @@ tools/release.sh v1.2.0
 - **Zero setup**: one ~7 MB executable, no database, runtime or Docker. On Windows a double-click runs it in the background with no window and opens the admin page, which shows the address to share; stop it from that page.
 - **Nothing to install for teammates**: upload files and whole folders (drag & drop), download, browse history and restore old versions in any browser.
 - **Every save is a version**: re-uploading a file keeps the previous one, with who/when/why; identical content is not stored twice. Deleted files go to a recycle bin.
-- **For AI agents**: a built-in MCP endpoint at `/mcp` (Streamable HTTP; protocol 2026-07-28 and 2025 revisions) with seven compact tools. Writes must name the version they are based on, so an agent never overwrites a teammate's newer edit; large or binary files move by a signed curl command instead of through the conversation. Connect with `claude mcp add --transport http lanvault http://<server>:8080/mcp`.
+- **For AI agents**: a built-in MCP endpoint at `/mcp` (Streamable HTTP; protocol 2026-07-28 and 2025 revisions) with seven compact tools. Writes must name the version they are based on, so an agent never overwrites a teammate's newer edit; large or binary files move by a signed shell command (bash/zsh or PowerShell, Chinese paths included) instead of through the conversation. Connect with `claude mcp add --transport http lanvault http://<server>:8080/mcp`.
 - **Admin extras** (only on the server machine, at `http://localhost:8080`): copy whole folders to and from a local folder without zipping, with per-file sync status and conflict protection; publish team rules shown to everyone; permanently empty the recycle bin.
 - **Silent automatic updates**: once a day, at a quiet moment, it installs a newer GitHub release — only one signed with the maintainer's Ed25519 key and bound to its tag — after test-running it, and restarts in a second or two. Failures are silent. Turn off with `-autoupdate=false` or on the admin page.
 - **Deliberately not included**: user accounts and permissions, online editing, mobile or desktop sync apps, public sharing links, branches and merges. If you need those, use Seafile, Nextcloud, Cloudreve or Git instead.
