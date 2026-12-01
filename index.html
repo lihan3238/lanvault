@@ -205,6 +205,8 @@ input[type=checkbox] { padding: 0; width: auto; }
   <button class="link small admin-only" id="updCheck">检查更新</button>
   <button class="sm primary admin-only" id="updApply" hidden></button>
   <label class="admin-only"><input type="checkbox" id="updAuto">每天自动更新</label>
+  <span class="admin-only">· 同事访问地址：<a id="shareUrl" target="_blank" rel="noopener"></a></span>
+  <button class="link small danger admin-only" id="stopBtn">停止服务</button>
 </footer>
 
 <div id="up" hidden>
@@ -934,6 +936,11 @@ async function loadUpdate(force) {
   else if (u.error) st.textContent = `· 检查更新失败（${u.error}），不影响使用`;
   else if (u.latest) st.textContent = `· 已是最新（${fmtTime(u.checked)} 检查）`;
 }
+$('#stopBtn').onclick = async () => {
+  if (!confirm('停止服务？\n停止后同事就打不开共享盘了，直到在这台电脑上再次双击 LanVault。')) return;
+  try { await api('POST', '/local/stop'); } catch (e) { alert('停止失败：' + e.message); return; }
+  document.body.replaceChildren(h('main', {}, h('div', { class: 'empty' }, '服务已停止。在这台电脑上再次双击 LanVault 即可启动。')));
+};
 $('#updCheck').onclick = () => { $('#updState').textContent = '· 正在检查…'; loadUpdate(true); };
 $('#updAuto').onchange = (e) => api('POST', '/local/update?' + enc({ auto: e.target.checked ? 1 : 0 })).catch((err) => alert(err.message));
 $('#updApply').onclick = async () => {
@@ -960,6 +967,9 @@ $('#updApply').onclick = async () => {
     if (!admin.available) throw new Error('colleague');
     document.body.classList.add('admin');
     $('#localPath').textContent = admin.local || '（未设置）';
+    const urls = admin.urls || [];
+    $('#shareUrl').textContent = $('#shareUrl').href = urls[0] || '';
+    $('#shareUrl').title = urls.join('\n');
   } catch { admin = null; }
   route();
   loadNotice();

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"net/url"
 	"os"
 	"os/exec"
@@ -30,4 +31,12 @@ func detectSystemProxy() *url.URL {
 		return nil
 	}
 	return parseScutil(string(out))
+}
+
+// Running in the background is a Windows double-click convenience; elsewhere
+// use the system's own tools (nohup, systemd, launchd).
+func ownConsole() bool          { return false }
+func setConsoleVisible(on bool) {}
+func startBackground(log *os.File) (*exec.Cmd, error) {
+	return nil, errors.New("only on Windows")
 }

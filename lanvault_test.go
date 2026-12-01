@@ -337,7 +337,7 @@ func TestLocalFeaturesHiddenFromColleagues(t *testing.T) {
 			t.Fatalf("GET %s as colleague: %d", p, code)
 		}
 	}
-	for _, p := range []string{"/local/pull", "/local/push", "/local/config", "/local/open", "/local/dirs"} {
+	for _, p := range []string{"/local/pull", "/local/push", "/local/config", "/local/open", "/local/dirs", "/local/stop", "/local/update"} {
 		if code, _ := e.peer("POST", p, "path", "/tmp", "name", "x", "local", "/tmp/x"); code != http.StatusNotFound {
 			t.Fatalf("POST %s as colleague: %d", p, code)
 		}

@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -132,7 +133,92 @@ func main() {
 	if cfg.Local == "" {
 		cfg.Local = defaultLocal()
 	}
+	if runtime.GOOS == "windows" && os.Getenv("LANVAULT_BACKGROUND") == "" && os.Getenv("LANVAULT_RESTARTED") == "" &&
+		interactive() && ownConsole() {
+		goBackground(cfg) // double-clicked
+		return
+	}
 	runServer(cfg)
+}
+
+// goBackground handles a double-click on Windows: the server goes on without
+// a window (its output in lanvault.log next to the program) and the admin page
+// opens. If it already runs, the page just opens.
+func goBackground(cfg Config) {
+	setConsoleVisible(false)
+	port := portOr(cfg.Port, 8080)
+	page := fmt.Sprintf("http://localhost:%d", port)
+	if lanvaultAt(port) {
+		openURL(page)
+		return
+	}
+	logPath := filepath.Join(filepath.Dir(selfPath), "lanvault.log")
+	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 5<<20 {
+		os.Rename(logPath, logPath+".1")
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		setConsoleVisible(true)
+		fatal("无法写入日志 %s：%v", logPath, err)
+	}
+	cmd, err := startBackground(logFile)
+	if err != nil {
+		setConsoleVisible(true)
+		fatal("无法在后台启动：%v", err)
+	}
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		select {
+		case <-exited:
+			setConsoleVisible(true)
+			fatal("后台启动失败：\n%s", lastLines(logPath, 4))
+		default:
+		}
+		if lanvaultAt(port) {
+			openURL(page)
+			return
+		}
+	}
+	setConsoleVisible(true)
+	fatal("后台启动超时，详见 %s", logPath)
+}
+
+// lanvaultAt reports whether LanVault already answers on this computer's port.
+func lanvaultAt(port int) bool {
+	resp, err := (&http.Client{Timeout: time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d/local/info", port))
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized { // it has a password
+		return strings.Contains(resp.Header.Get("WWW-Authenticate"), `realm="lanvault"`)
+	}
+	var info struct{ Version string }
+	return resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&info) == nil && info.Version != ""
+}
+
+func lastLines(path string, n int) string {
+	b, _ := os.ReadFile(path)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}
+
+// apiStop stops the server (administrator only); double-clicking starts it again.
+func (s *Store) apiStop(w http.ResponseWriter, r *http.Request) {
+	if s.upd == nil {
+		fail(w, userErr("这里不能停止服务"))
+		return
+	}
+	writeJSON(w, 200, map[string]any{"stopping": true})
+	go func() {
+		time.Sleep(300 * time.Millisecond) // let the reply reach the page
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		s.upd.srv.Load().Shutdown(ctx)
+		cancel()
+		log.Print("服务已停止")
+		os.Exit(0)
+	}()
 }
 
 func portOr(p, def int) int {
@@ -173,6 +259,9 @@ func runServer(cfg Config) {
 
 	// The administrator's local-mapping tool, reachable only from this computer.
 	admin := &Client{server: fmt.Sprintf("http://127.0.0.1:%d", port), hc: &http.Client{}, share: root}
+	for _, ip := range lanIPs() {
+		admin.urls = append(admin.urls, fmt.Sprintf("http://%s:%d", ip, port))
+	}
 	if cfg.Password != "" {
 		admin.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:"+cfg.Password))
 	}
@@ -195,7 +284,11 @@ func runServer(cfg Config) {
 	if cfg.Password != "" {
 		fmt.Println("已启用密码：浏览器弹窗里用户名随意填，密码为设置的密码")
 	}
-	fmt.Println("关闭此窗口或按 Ctrl+C 即停止服务")
+	if os.Getenv("LANVAULT_BACKGROUND") != "" {
+		fmt.Println("在后台运行（没有窗口）；停止服务：管理页面底部「停止服务」")
+	} else {
+		fmt.Println("关闭此窗口或按 Ctrl+C 即停止服务")
+	}
 	if interactive() && !restarted { // double-clicked: open the admin page
 		openURL(adminURL)
 	}
@@ -280,6 +373,7 @@ func (s *Store) routes(pass string, admin *Client) http.Handler {
 	m.HandleFunc("POST /mcp", s.handleMCP)
 	m.Handle("GET /local/update", thisComputerOnly(s.apiUpdateStatus))
 	m.Handle("POST /local/update", thisComputerOnly(s.apiUpdate))
+	m.Handle("POST /local/stop", thisComputerOnly(s.apiStop))
 	m.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) { // no server-initiated stream
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	})

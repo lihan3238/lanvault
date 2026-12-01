@@ -86,6 +86,7 @@ type Client struct {
 	share  string     // the server's shared folder, which the mapping must not overlap
 	mu     sync.Mutex // one operation at a time; guards local and its state file
 	local  string
+	urls   []string // addresses colleagues use, shown on the admin page
 }
 
 func (c *Client) mount(m *http.ServeMux) {
@@ -474,7 +475,7 @@ func (c *Client) apiInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"available": true, "local": c.local, "version": version})
+	writeJSON(w, 200, map[string]any{"available": true, "local": c.local, "version": version, "urls": c.urls})
 }
 
 func (c *Client) apiConfig(w http.ResponseWriter, r *http.Request) {
@@ -924,7 +925,13 @@ func openPath(p string) {
 	start(map[string][]string{"windows": {"explorer", p}, "darwin": {"open", p}}, p)
 }
 
+// noBrowser, set with -ldflags "-X main.noBrowser=1", keeps test runs from opening a browser.
+var noBrowser = ""
+
 func openURL(u string) {
+	if noBrowser != "" {
+		return
+	}
 	start(map[string][]string{"windows": {"rundll32", "url.dll,FileProtocolHandler", u}, "darwin": {"open", u}}, u)
 }
 

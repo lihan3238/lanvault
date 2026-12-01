@@ -29,13 +29,10 @@ LanVault 只解决这一件事：**大家把文件放在同一个地方，每次
 ## 30 秒上手
 
 1. 从 [Releases](https://github.com/lihan3238/lanvault/releases) 下载对应系统的程序。Windows 选 `lanvault-windows-amd64.exe`。
-2. 放到一台常开的电脑上，双击运行。窗口会显示：
-   ```
-   同事在浏览器中打开下面任一地址即可使用，无需安装：
-     http://192.168.1.23:8080
-   管理员在本机打开：http://localhost:8080
-   ```
-3. 把第一个地址发给同事。Windows 第一次运行时如果弹出防火墙提示，请选「允许访问」。
+2. 放到一台常开的电脑上，双击运行。在 Windows 上它会在后台运行（没有窗口），并自动打开本机的管理页面 `http://localhost:8080`。
+3. 管理页面最下面有「同事访问地址」（如 `http://192.168.1.23:8080`），发给同事即可。Windows 第一次运行时如果弹出防火墙提示，请选「允许访问」。
+
+再次双击只会打开管理页面，不会重复启动；要停止服务，点管理页面最下面的「停止服务」。运行信息记录在程序旁边的 `lanvault.log`。在命令行里运行时则和以前一样在前台运行，按 Ctrl+C 停止。macOS 和 Linux 上请用系统自带的方式放到后台，例如 `nohup ./lanvault-linux-amd64 > lanvault.log 2>&1 &`，或配置成 systemd 服务。
 
 文件存放在程序旁边的 `shared` 文件夹里，都是普通文件，随时可以直接打开、复制、备份。
 
@@ -202,7 +199,7 @@ tools/release.sh v1.2.0
 
 **LanVault** is a single-binary file share with automatic version history, built for small teams on a local network.
 
-- **Zero setup**: one ~7 MB executable, no database, runtime or Docker. Double-click and share the printed URL.
+- **Zero setup**: one ~7 MB executable, no database, runtime or Docker. On Windows a double-click runs it in the background with no window and opens the admin page, which shows the address to share; stop it from that page.
 - **Nothing to install for teammates**: upload files and whole folders (drag & drop), download, browse history and restore old versions in any browser.
 - **Every save is a version**: re-uploading a file keeps the previous one, with who/when/why; identical content is not stored twice. Deleted files go to a recycle bin.
 - **For AI agents**: a built-in MCP endpoint at `/mcp` (Streamable HTTP; protocol 2026-07-28 and 2025 revisions) with seven compact tools. Writes must name the version they are based on, so an agent never overwrites a teammate's newer edit; large or binary files move by a signed curl command instead of through the conversation. Connect with `claude mcp add --transport http lanvault http://<server>:8080/mcp`.
