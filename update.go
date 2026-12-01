@@ -105,15 +105,19 @@ func assetName() string {
 type release struct {
 	Tag    string `json:"tag_name"`
 	Assets []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
+		Name    string `json:"name"`
+		API     string `json:"url"` // via api.github.com; github.com itself is unreachable on some networks
+		Browser string `json:"browser_download_url"`
 	} `json:"assets"`
 }
 
 func (r *release) asset(name string) string {
 	for _, a := range r.Assets {
 		if a.Name == name {
-			return a.URL
+			if a.API != "" {
+				return a.API
+			}
+			return a.Browser
 		}
 	}
 	return ""
@@ -122,20 +126,28 @@ func (r *release) asset(name string) string {
 // netError means GitHub could not be reached (worth retrying through a proxy).
 type netError struct{ error }
 
-func fetch(ctx context.Context, c *http.Client, url string, max int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+// fetch downloads url; accept picks JSON metadata or a release file's bytes.
+func fetch(ctx context.Context, c *http.Client, addr, accept string, max int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "lanvault/"+version)
-	req.Header.Set("Accept", "application/vnd.github+json, application/octet-stream")
+	req.Header.Set("Accept", accept)
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, netError{errors.New("连不上 GitHub")}
+		host := req.URL.Host
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			if u, e := url.Parse(ue.URL); e == nil {
+				host = u.Host // the redirect target that failed
+			}
+		}
+		return nil, netError{errors.New("连不上 " + host)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, netError{fmt.Errorf("GitHub 返回 %s", resp.Status)}
+		return nil, netError{fmt.Errorf("%s 返回 %s", resp.Request.URL.Host, resp.Status)}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
@@ -218,7 +230,7 @@ func parseScutil(out string) *url.URL {
 }
 
 func latestRelease(ctx context.Context, c *http.Client) (*release, error) {
-	b, err := fetch(ctx, c, releaseURL, 1<<20)
+	b, err := fetch(ctx, c, releaseURL, "application/vnd.github+json", 1<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -285,11 +297,12 @@ func (u *updater) installWith(ctx context.Context, c *http.Client) (string, erro
 	if binURL == "" || sumsURL == "" || sigURL == "" {
 		return "", fmt.Errorf("%s 缺少 %s 或签名文件", r.Tag, name)
 	}
-	sums, err := fetch(ctx, c, sumsURL, 64<<10)
+	const raw = "application/octet-stream"
+	sums, err := fetch(ctx, c, sumsURL, raw, 64<<10)
 	if err != nil {
 		return "", err
 	}
-	sig, err := fetch(ctx, c, sigURL, 4<<10)
+	sig, err := fetch(ctx, c, sigURL, raw, 4<<10)
 	if err != nil {
 		return "", err
 	}
@@ -297,7 +310,7 @@ func (u *updater) installWith(ctx context.Context, c *http.Client) (string, erro
 	if err != nil {
 		return "", err
 	}
-	bin, err := fetch(ctx, c, binURL, 256<<20)
+	bin, err := fetch(ctx, c, binURL, raw, 256<<20)
 	if err != nil {
 		return "", err
 	}

@@ -53,9 +53,19 @@ func withReleaseAt(t *testing.T, base, tag string, files, served map[string][]by
 		base = srv.URL
 	}
 	assets := []map[string]string{}
+	// Like GitHub: the API URL gives the bytes only when asked for
+	// application/octet-stream; the github.com download URL is unreachable,
+	// as it is on some networks.
 	serve := func(name string, b []byte) {
-		mux.HandleFunc("/dl/"+name, func(w http.ResponseWriter, r *http.Request) { w.Write(b) })
-		assets = append(assets, map[string]string{"name": name, "browser_download_url": base + "/dl/" + name})
+		mux.HandleFunc("/api/assets/"+name, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Accept") != "application/octet-stream" {
+				json.NewEncoder(w).Encode(map[string]string{"name": name})
+				return
+			}
+			w.Write(b)
+		})
+		mux.HandleFunc("/dl/"+name, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "blocked", http.StatusBadGateway) })
+		assets = append(assets, map[string]string{"name": name, "url": base + "/api/assets/" + name, "browser_download_url": base + "/dl/" + name})
 	}
 	if served == nil {
 		served = files
