@@ -50,11 +50,13 @@ curl -sS -T - -H "X-Lanvault: 1" \
 curl -fsS "http://192.168.1.23:8080/f/%E6%8A%A5%E4%BB%B7%E5%8D%95.xlsx" > 报价单.xlsx
 ```
 
-这两条命令在 Linux、macOS 的终端和 Windows 的 Git Bash（Git for Windows 自带的命令行）里都能用。本地文件由命令行打开（`<`、`>`），而不是作为参数交给 curl：Windows 上的 curl.exe 按系统代码页（code page，旧式字符编码设置）读参数，在很多电脑上打不开中文路径。
+这两条命令在 Linux、macOS 的终端和 Windows 的 Git Bash（Git for Windows 自带的命令行）里都能用。本地文件由命令行打开（`<`、`>`），而不是作为参数交给 curl：Git Bash 自带的 curl 按系统代码页（code page，旧式字符编码设置）读参数，在很多电脑上打不开中文路径。
 
-Windows PowerShell 里请用它自带的命令：
+Windows PowerShell 里请用 Windows 自带的 `curl.exe`（不要写成 `curl`，那是 PowerShell 里另一个命令的别名）。它能直接打开中文路径；`-g` 让文件名里的方括号按原样处理：
 
 ```
-Invoke-RestMethod -Method Put -Headers @{'X-Lanvault'='1'} -Uri '上面的上传地址' -Body ([IO.File]::ReadAllBytes("$PWD\报价单.xlsx"))
-[IO.File]::WriteAllBytes("$PWD\报价单.xlsx", (Invoke-WebRequest -UseBasicParsing -Uri '上面的下载地址').RawContentStream.ToArray())
+curl.exe -sS -g -T 报价单.xlsx -H "X-Lanvault: 1" "上面的上传地址"
+curl.exe -fsS -g -o 报价单.xlsx "上面的下载地址"
 ```
+
+不要用 PowerShell 的 `Invoke-WebRequest` 传大文件：它会把整个文件放进内存，在 Windows PowerShell 5.1 里还会因为显示进度而慢很多倍。

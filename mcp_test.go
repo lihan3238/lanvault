@@ -255,12 +255,12 @@ func TestMCPFilesTravelByShellCommand(t *testing.T) {
 		os.MkdirAll(e.s.abs("图纸"), 0o755)
 		os.WriteFile(e.s.abs("图纸/总图.dwg"), bin, 0o644)
 
-		out := c.ok("read", map[string]any{"path": "图纸/总图.dwg"}, "Binary or over 32 KB", `> '总图.dwg.part' && mv -f '总图.dwg.part' '总图.dwg'`, `WriteAllBytes([IO.Path]::Combine($PWD.ProviderPath, '总图.dwg')`)
+		out := c.ok("read", map[string]any{"path": "图纸/总图.dwg"}, "Binary or over 32 KB", `> '总图.dwg.part' && mv -f '总图.dwg.part' '总图.dwg'`, `curl.exe -fsS -g -o '总图.dwg'`)
 		if code, body := runCurl(t, out, nil); code != 200 || body != string(bin) {
 			t.Fatalf("pass=%q: download link: %d %q", pass, code, body)
 		}
 		up := c.ok("write", map[string]any{"path": "图纸/总图.dwg", "local_file": `D:\work\总图.dwg`, "note": "改出入口", "base_version": "v1"},
-			`< 'D:\work\总图.dwg'`, `ReadAllBytes([IO.Path]::Combine($PWD.ProviderPath, 'D:\work\总图.dwg'))`, `-H 'X-Lanvault: 1'`)
+			`< 'D:\work\总图.dwg'`, `curl.exe -sS -g -T 'D:\work\总图.dwg'`, `-H 'X-Lanvault: 1'`)
 		if code, body := runCurl(t, up, []byte("new drawing")); code != 200 || !strings.Contains(body, `"changed":true`) {
 			t.Fatalf("pass=%q: upload link: %d %s", pass, code, body)
 		}

@@ -162,7 +162,7 @@ func rpcReply(w http.ResponseWriter, status int, id json.RawMessage, result any,
 	} else {
 		msg["result"] = result
 	}
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(msg)
 }
@@ -415,13 +415,13 @@ func checkLocal(p string) error {
 	return nil
 }
 
-// Transfer commands for the agent's own shell: bash/zsh on Linux, macOS and
-// Git Bash on Windows, or PowerShell. The shell, not curl, opens the local
-// file: curl.exe on Windows gets its arguments in the system code page, which
-// often cannot spell a Chinese path. Paths and URLs (a file name may keep a $
-// in the link) are single-quoted per shell, so any name works as typed.
-// PowerShell reads and writes the file through .NET because -InFile and
-// -OutFile treat [ ] as wildcards; the download writes nothing if it fails.
+// Transfer commands for the agent's own shell, streamed so any size works.
+// bash/zsh (Linux, macOS, Git Bash on Windows): the shell opens the local
+// file, since Git Bash's curl gets its arguments in the system code page and
+// cannot open Chinese paths. PowerShell: Windows' own curl.exe, which can; -g
+// stops it reading [ ] { } in a name as a pattern, and -o leaves an existing
+// file alone unless the download succeeds. Paths and URLs (a file name may
+// keep a $ in the link) are single-quoted per shell, so any name works as typed.
 func shQuote(p string) string { return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'" }
 
 // PowerShell also ends a single-quoted string at the typographic quotes ‘ ’ ‚ ‛.
@@ -429,17 +429,14 @@ var psQuoter = strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019"
 
 func psQuote(p string) string { return "'" + psQuoter.Replace(p) + "'" }
 
-// psPath is the absolute path .NET needs, relative to PowerShell's location.
-func psPath(p string) string { return "[IO.Path]::Combine($PWD.ProviderPath, " + psQuote(p) + ")" }
-
 func downloadCmds(u, file string) string {
-	return fmt.Sprintf("bash/zsh:   curl -fsS %s > %s && mv -f %s %s\nPowerShell: $r = Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri %s; [IO.File]::WriteAllBytes(%s, $r.RawContentStream.ToArray())",
-		shQuote(u), shQuote(file+".part"), shQuote(file+".part"), shQuote(file), psQuote(u), psPath(file))
+	return fmt.Sprintf("bash/zsh:   curl -fsS %s > %s && mv -f %s %s\nPowerShell: curl.exe -fsS -g -o %s %s",
+		shQuote(u), shQuote(file+".part"), shQuote(file+".part"), shQuote(file), psQuote(file), psQuote(u))
 }
 
 func uploadCmds(u, file string) string {
-	return fmt.Sprintf("bash/zsh:   curl -sS -T - -H 'X-Lanvault: 1' %s < %s\nPowerShell: Invoke-RestMethod -Method Put -Headers @{'X-Lanvault'='1'} -Uri %s -Body ([IO.File]::ReadAllBytes(%s))",
-		shQuote(u), shQuote(file), psQuote(u), psPath(file))
+	return fmt.Sprintf("bash/zsh:   curl -sS -T - -H 'X-Lanvault: 1' %s < %s\nPowerShell: curl.exe -sS -g -T %s -H 'X-Lanvault: 1' %s",
+		shQuote(u), shQuote(file), psQuote(file), psQuote(u))
 }
 
 // ---------- the tools ----------
