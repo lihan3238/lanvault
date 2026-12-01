@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -31,6 +32,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -72,7 +74,12 @@ type Entry struct {
 type Store struct {
 	root, meta string
 	keep       int
-	mu         sync.Mutex // serialises every change to the tree and the logs
+	pass       string       // access password ("" = none)
+	key        []byte       // signs short-lived download/upload links handed to agents
+	upd        *updater     // nil in tests
+	writing    atomic.Int32 // changes in progress, and when the last one began (unix ms):
+	lastWrite  atomic.Int64 // automatic updates wait for a quiet moment
+	mu         sync.Mutex   // serialises every change to the tree and the logs
 	lastV      time.Time
 }
 
@@ -86,7 +93,13 @@ func main() {
 	pass := flag.String("password", "", "访问密码，留空表示不设密码")
 	keep := flag.Int("keep", 0, "每个文件最多保留的历史版本数，0 表示不限")
 	local := flag.String("local", "", "管理员的本地映射目录（默认：用户目录下的 LanVault）")
+	auto := flag.Bool("autoupdate", true, "每天从 GitHub 自动更新（-autoupdate=false 关闭）")
+	showVersion := flag.Bool("version", false, "显示版本号后退出")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	cfg := loadConfig()
 	changed := false
@@ -108,6 +121,8 @@ func main() {
 			cfg.Port = *port
 		case "local":
 			cfg.Local = *local
+		case "autoupdate":
+			cfg.AutoUpdate = auto
 		}
 	})
 	if changed {
@@ -131,12 +146,10 @@ func runServer(cfg Config) {
 	port := portOr(cfg.Port, 8080)
 	dir := cfg.Dir
 	if dir == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			fatal("%v", err)
-		}
-		dir = filepath.Join(filepath.Dir(exe), "shared")
+		dir = filepath.Join(filepath.Dir(selfPath), "shared")
 	}
+	restarted := os.Getenv("LANVAULT_RESTARTED") != ""                      // started by an update
+	time.AfterFunc(10*time.Second, func() { os.Remove(selfPath + ".old") }) // left by a Windows update
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		fatal("%v", err)
@@ -150,6 +163,10 @@ func runServer(cfg Config) {
 		}
 	}
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	for i := 0; err != nil && restarted && i < 60; i++ { // the old program may still be letting go of the port
+		time.Sleep(250 * time.Millisecond)
+		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", port))
+	}
 	if err != nil {
 		fatal("端口 %d 无法使用（可能已被占用），可用 -port 换一个：%v", port, err)
 	}
@@ -170,16 +187,28 @@ func runServer(cfg Config) {
 	}
 	adminURL := fmt.Sprintf("http://localhost:%d", port)
 	fmt.Printf("管理员在本机打开：%s\n  可把文件夹直接下载/上传到本地映射目录（不打包）：%s\n", adminURL, admin.local)
+	host := "localhost"
+	if ips := lanIPs(); len(ips) > 0 {
+		host = ips[0]
+	}
+	fmt.Printf("AI 智能体（如 Claude Code）一条命令连接：claude mcp add --transport http lanvault http://%s:%d/mcp\n", host, port)
 	if cfg.Password != "" {
 		fmt.Println("已启用密码：浏览器弹窗里用户名随意填，密码为设置的密码")
 	}
 	fmt.Println("关闭此窗口或按 Ctrl+C 即停止服务")
-	if interactive() { // double-clicked: open the admin page
+	if interactive() && !restarted { // double-clicked: open the admin page
 		openURL(adminURL)
 	}
 
+	s.upd = &updater{s: s, port: port}
+	s.upd.auto.Store(cfg.AutoUpdate == nil || *cfg.AutoUpdate)
 	srv := &http.Server{Handler: s.routes(cfg.Password, admin), ReadHeaderTimeout: 20 * time.Second}
-	fatal("%v", srv.Serve(ln))
+	s.upd.srv.Store(srv)
+	go s.upd.loop()
+	if err := srv.Serve(ln); err != http.ErrServerClosed {
+		fatal("%v", err)
+	}
+	select {} // an update is restarting the program
 }
 
 func fatal(format string, a ...any) {
@@ -197,17 +226,35 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 	w.Write(indexHTML)
 }
 
+// lanIPs lists this computer's IPv4 addresses, the usual office LAN ranges
+// first (192.168/16, then 10/8, then 172.16/12), so virtual adapters sink.
 func lanIPs() []string {
-	var out []string
+	var out []net.IP
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
 		if n, ok := a.(*net.IPNet); ok {
 			if ip := n.IP.To4(); ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
-				out = append(out, ip.String())
+				out = append(out, ip)
 			}
 		}
 	}
-	return out
+	rank := func(ip net.IP) int {
+		switch {
+		case ip[0] == 192 && ip[1] == 168:
+			return 0
+		case ip[0] == 10:
+			return 1
+		case ip[0] == 172 && ip[1]&0xf0 == 16:
+			return 2
+		}
+		return 3
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i]) < rank(out[j]) })
+	s := make([]string, len(out))
+	for i, ip := range out {
+		s[i] = ip.String()
+	}
+	return s
 }
 
 func init() {
@@ -223,8 +270,19 @@ func init() {
 // ---------- HTTP ----------
 
 func (s *Store) routes(pass string, admin *Client) http.Handler {
+	s.pass = pass
+	if s.key == nil {
+		s.key = make([]byte, 32)
+		rand.Read(s.key)
+	}
 	m := http.NewServeMux()
 	admin.mount(m)
+	m.HandleFunc("POST /mcp", s.handleMCP)
+	m.Handle("GET /local/update", thisComputerOnly(s.apiUpdateStatus))
+	m.Handle("POST /local/update", thisComputerOnly(s.apiUpdate))
+	m.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) { // no server-initiated stream
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	})
 	m.HandleFunc("GET /{$}", serveIndex)
 	m.HandleFunc("GET /f/{path...}", s.serveFile)
 	m.HandleFunc("GET /api/list", s.apiList)
@@ -246,16 +304,22 @@ func (s *Store) routes(pass string, admin *Client) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if pass != "" {
 			_, p, ok := r.BasicAuth()
-			if !ok || subtle.ConstantTimeCompare([]byte(p), []byte(pass)) != 1 {
+			if (!ok || subtle.ConstantTimeCompare([]byte(p), []byte(pass)) != 1) && !s.signedOK(r) {
 				w.Header().Set("WWW-Authenticate", `Basic realm="lanvault", charset="UTF-8"`)
 				http.Error(w, "需要密码", http.StatusUnauthorized)
 				return
 			}
 		}
-		// Changes must come from our page: a custom header cannot be sent cross-site without CORS.
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Lanvault") == "" {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
+		// Changes must come from our page: a custom header cannot be sent cross-site
+		// without CORS. /mcp guards itself (JSON body and Origin check).
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if r.URL.Path != "/mcp" && r.Header.Get("X-Lanvault") == "" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			s.writing.Add(1)
+			s.lastWrite.Store(nowMs())
+			defer s.writing.Add(-1)
 		}
 		m.ServeHTTP(w, r)
 	})
@@ -379,10 +443,42 @@ func (s *Store) apiList(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	ds, err := os.ReadDir(s.abs(rel))
+	out, err := s.listDir(rel)
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	writeJSON(w, 200, map[string]any{"path": rel, "entries": out})
+}
+
+// describe summarises one entry; for a file: its current version number and
+// that version's author and note.
+func (s *Store) describe(rel string, info fs.FileInfo) item {
+	it := item{Name: path.Base(rel), Dir: info.IsDir(), MTime: info.ModTime().UnixMilli()}
+	if it.Dir {
+		return it
+	}
+	it.Size = info.Size()
+	ents, _ := readLog(s.histDir(rel))
+	for _, e := range ents {
+		if e.Act != "delete" {
+			it.Vers++
+		}
+	}
+	if l, ok := last(ents); ok && matches(l, info) {
+		it.User, it.Note = l.User, l.Note
+	} else {
+		it.Vers++ // placed or edited directly on the server, not yet recorded
+	}
+	return it
+}
+
+// listDir describes one folder: folders first, then files with their latest
+// version's author and note.
+func (s *Store) listDir(rel string) ([]item, error) {
+	ds, err := os.ReadDir(s.abs(rel))
+	if err != nil {
+		return nil, err
 	}
 	out := []item{}
 	for _, d := range ds {
@@ -393,22 +489,7 @@ func (s *Store) apiList(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		it := item{Name: d.Name(), Dir: info.IsDir(), MTime: info.ModTime().UnixMilli()}
-		if !it.Dir {
-			it.Size = info.Size()
-			ents, _ := readLog(s.histDir(path.Join(rel, d.Name())))
-			for _, e := range ents {
-				if e.Act != "delete" {
-					it.Vers++
-				}
-			}
-			if l, ok := last(ents); ok && matches(l, info) {
-				it.User, it.Note = l.User, l.Note
-			} else {
-				it.Vers++ // placed or edited directly on the server, not yet recorded
-			}
-		}
-		out = append(out, it)
+		out = append(out, s.describe(path.Join(rel, d.Name()), info))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Dir != out[j].Dir {
@@ -416,7 +497,7 @@ func (s *Store) apiList(w http.ResponseWriter, r *http.Request) {
 		}
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
-	writeJSON(w, 200, map[string]any{"path": rel, "entries": out})
+	return out, nil
 }
 
 type treeFile struct {
@@ -689,12 +770,16 @@ type notice struct {
 	Time int64  `json:"time,omitempty"` // unix ms of the last change
 }
 
-func (s *Store) apiNotice(w http.ResponseWriter, r *http.Request) {
+func (s *Store) notice() notice {
 	var n notice
 	if b, err := os.ReadFile(filepath.Join(s.meta, "notice.json")); err == nil {
 		json.Unmarshal(b, &n)
 	}
-	writeJSON(w, 200, n)
+	return n
+}
+
+func (s *Store) apiNotice(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.notice())
 }
 
 // apiSetNotice replaces the rules text; only the administrator, i.e. a page

@@ -32,11 +32,12 @@ import (
 // Config is lanvault.json next to the program. Options given on the command
 // line are saved here, so a later plain double-click starts the same way.
 type Config struct {
-	Dir      string `json:"dir,omitempty"`
-	Port     int    `json:"port,omitempty"`
-	Password string `json:"password,omitempty"`
-	Keep     int    `json:"keep,omitempty"`
-	Local    string `json:"local,omitempty"` // the administrator's local mapping folder
+	Dir        string `json:"dir,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	Password   string `json:"password,omitempty"`
+	Keep       int    `json:"keep,omitempty"`
+	Local      string `json:"local,omitempty"`      // the administrator's local mapping folder
+	AutoUpdate *bool  `json:"autoUpdate,omitempty"` // nil = on
 }
 
 func configPath() string {
@@ -468,12 +469,12 @@ func (c *Client) upload(f *fstat, st *state, user, note, batch string) error {
 
 func (c *Client) apiInfo(w http.ResponseWriter, r *http.Request) {
 	if !thisComputer(r) {
-		writeJSON(w, 200, map[string]any{"available": false})
+		writeJSON(w, 200, map[string]any{"available": false, "version": version})
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"available": true, "local": c.local, "share": c.share})
+	writeJSON(w, 200, map[string]any{"available": true, "local": c.local, "version": version})
 }
 
 func (c *Client) apiConfig(w http.ResponseWriter, r *http.Request) {
@@ -598,17 +599,16 @@ func (c *Client) apiSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A download settles conflicts in the server's favour (the local copy is
+	// backed up first); an upload never overwrites the server and skips them.
 	var todo []*fstat
 	sum := map[string]int{}
+	conflicts, overwritten := []string{}, []string{}
 	for _, f := range files {
 		sum[f.Status]++
-		if (pull && needsPull(f.Status)) || (!pull && needsPush(f.Status)) {
+		if (pull && (needsPull(f.Status) || f.Status == stConflict)) || (!pull && needsPush(f.Status)) {
 			todo = append(todo, f)
-		}
-	}
-	conflicts := []string{}
-	for _, f := range files {
-		if f.Status == stConflict {
+		} else if f.Status == stConflict {
 			conflicts = append(conflicts, f.Path)
 		}
 	}
@@ -635,9 +635,17 @@ func (c *Client) apiSync(w http.ResponseWriter, r *http.Request) {
 	ok := 0
 	for i, f := range todo {
 		emit(map[string]any{"done": i, "cur": f.Path})
-		if pull {
+		switch {
+		case pull && f.Status == stConflict:
+			err = c.replaceWithServer(f, st)
+			if err == nil {
+				overwritten = append(overwritten, f.Path)
+			} else {
+				conflicts = append(conflicts, f.Path)
+			}
+		case pull:
 			err = c.download(f, st)
-		} else {
+		default:
 			err = c.upload(f, st, user, note, batch)
 		}
 		if err != nil {
@@ -650,11 +658,46 @@ func (c *Client) apiSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	emit(map[string]any{"summary": map[string]any{
-		"ok": ok, "conflicts": conflicts,
+		"ok": ok, "conflicts": conflicts, "overwritten": overwritten,
+		"backupDir":     filepath.Join(c.local, metaDir, "本地备份"),
 		"localChanges":  sum[stLocalChanged] + sum[stLocalNew],
 		"remoteChanges": sum[stRemoteChanged] + sum[stRemoteNew] + sum[stLocalDeleted],
 		"remoteDeleted": sum[stRemoteDeleted],
 	}})
+}
+
+// backupLocal moves the local copy of rel into .lanvault/本地备份, stamped with the time.
+func (c *Client) backupLocal(rel string) (string, error) {
+	ext := path.Ext(rel)
+	stem := filepath.Join(c.local, metaDir, "本地备份", filepath.FromSlash(strings.TrimSuffix(rel, ext)+"."+time.Now().Format("20060102-150405")))
+	backup := stem + ext
+	for i := 2; ; i++ { // never overwrite an earlier backup from the same second
+		if _, err := os.Lstat(backup); err != nil {
+			break
+		}
+		backup = fmt.Sprintf("%s-%d%s", stem, i, ext)
+	}
+	if err := os.MkdirAll(filepath.Dir(backup), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Rename(c.abs(rel), backup); err != nil {
+		return "", userErr("本地文件正被打开，请关闭后重试")
+	}
+	return backup, nil
+}
+
+// replaceWithServer settles a conflict in the server's favour: the local copy
+// is backed up, then the server's version downloaded (or the backup put back).
+func (c *Client) replaceWithServer(f *fstat, st *state) error {
+	backup, err := c.backupLocal(f.Path)
+	if err != nil {
+		return err
+	}
+	if err := c.download(f, st); err != nil {
+		os.Rename(backup, c.abs(f.Path))
+		return err
+	}
+	return nil
 }
 
 // apiResolve settles a conflict for one file: keep=local uploads ours over the
@@ -694,20 +737,15 @@ func (c *Client) apiResolve(w http.ResponseWriter, r *http.Request) {
 	case "server":
 		backup := ""
 		if f.linfo != nil {
-			ext := path.Ext(rel)
-			backup = filepath.Join(c.local, metaDir, "本地备份",
-				filepath.FromSlash(strings.TrimSuffix(rel, ext)+"."+time.Now().Format("20060102-150405")+ext))
-			if err = os.MkdirAll(filepath.Dir(backup), 0o755); err == nil {
-				if err = os.Rename(c.abs(rel), backup); err != nil {
-					err = userErr("本地文件正被打开，请关闭后重试")
-				}
-			}
+			backup, err = c.backupLocal(rel)
 		}
 		if err == nil {
 			delete(st.m, f.key)
 			st.dirty = true
 			if f.remote != nil {
-				err = c.download(f, st)
+				if err = c.download(f, st); err != nil && backup != "" {
+					os.Rename(backup, c.abs(rel))
+				}
 			}
 		}
 		if err == nil {

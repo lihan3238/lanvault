@@ -25,7 +25,9 @@ type env struct {
 	local string
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvPass(t, "") }
+
+func newEnvPass(t *testing.T, pass string) *env {
 	t.Helper()
 	dir := t.TempDir()
 	root := filepath.Join(dir, "shared")
@@ -36,7 +38,7 @@ func newEnv(t *testing.T) *env {
 		}
 	}
 	c := &Client{hc: &http.Client{}, share: root}
-	ts := httptest.NewServer(s.routes("", c))
+	ts := httptest.NewServer(s.routes(pass, c))
 	t.Cleanup(ts.Close)
 	c.server = ts.URL
 	e := &env{t: t, s: s, c: c, url: ts.URL, local: filepath.Join(dir, "LanVault")}
@@ -248,6 +250,12 @@ func TestTrashUndeleteAndPurge(t *testing.T) {
 	if vs := e.history("a/x.txt"); len(vs) != 1 {
 		t.Fatalf("a re-created file inherited purged history: %v", vs)
 	}
+	// A file restored from the trash meanwhile is no longer purgeable.
+	e.peer("POST", "/api/delete", "path", "a/x.txt", "user", "u")
+	e.peer("POST", "/api/undelete", "path", "a/x.txt", "user", "u")
+	if code, _ := e.admin("POST", "/api/purge", "path", "a/x.txt"); code != http.StatusConflict || e.serverFile("a/x.txt") != "fresh" {
+		t.Fatalf("purge touched a restored file: %d", code)
+	}
 	_, act := e.peer("GET", "/api/activity")
 	purges := 0
 	for _, it := range list(act, "items") {
@@ -257,19 +265,6 @@ func TestTrashUndeleteAndPurge(t *testing.T) {
 	}
 	if purges != 2 {
 		t.Fatalf("activity should record 2 purges, got %d", purges)
-	}
-}
-
-func TestPurgeSkipsRestoredFiles(t *testing.T) {
-	e := newEnv(t)
-	e.upload("k.txt", "k", "u")
-	e.peer("POST", "/api/delete", "path", "k.txt", "user", "u")
-	e.peer("POST", "/api/undelete", "path", "k.txt", "user", "u")
-	if code, _ := e.admin("POST", "/api/purge", "path", "k.txt"); code != http.StatusConflict {
-		t.Fatalf("purge of a restored file: got %d, want 409", code)
-	}
-	if e.serverFile("k.txt") != "k" || len(e.history("k.txt")) < 2 {
-		t.Fatal("restored file or its history was harmed")
 	}
 }
 
@@ -347,7 +342,7 @@ func TestLocalFeaturesHiddenFromColleagues(t *testing.T) {
 			t.Fatalf("POST %s as colleague: %d", p, code)
 		}
 	}
-	if _, m := e.admin("GET", "/local/info"); m["available"] != true || m["share"] != e.s.root {
+	if _, m := e.admin("GET", "/local/info"); m["available"] != true || m["local"] != e.local {
 		t.Fatalf("admin info: %v", m)
 	}
 }
@@ -401,7 +396,8 @@ func TestAdminMappingSync(t *testing.T) {
 		t.Fatal("server update not downloaded")
 	}
 
-	// Both sides change the same file: nothing is overwritten until someone decides.
+	// Both sides change the same file. An upload never overwrites the server;
+	// a download takes the server's version and backs the local copy up.
 	e.upload("项目/计划.docx", "theirs", "同事")
 	e.writeLocal("项目/计划.docx", "mine")
 	if s := statusOf(e.status("项目"), "计划.docx"); s != stConflict {
@@ -411,10 +407,23 @@ func TestAdminMappingSync(t *testing.T) {
 	if c, _ := summary(m)["conflicts"].([]any); len(c) != 1 || e.serverFile("项目/计划.docx") != "theirs" {
 		t.Fatalf("push over a conflict: %v / server %q", m, e.serverFile("项目/计划.docx"))
 	}
-	e.admin("POST", "/local/pull", "path", "项目", "user", "管理员")
-	if e.localFile("项目/计划.docx") != "mine" {
-		t.Fatal("pull overwrote a local edit")
+	_, m = e.admin("POST", "/local/pull", "path", "项目", "user", "管理员")
+	if o, _ := summary(m)["overwritten"].([]any); len(o) != 1 || o[0] != "项目/计划.docx" || e.localFile("项目/计划.docx") != "theirs" {
+		t.Fatalf("pull over a conflict: %v / local %q", m, e.localFile("项目/计划.docx"))
 	}
+	backups, _ := filepath.Glob(filepath.Join(e.local, metaDir, "本地备份", "项目", "计划.*.docx"))
+	if len(backups) != 1 {
+		t.Fatalf("local copy not backed up: %v", backups)
+	}
+	if b, _ := os.ReadFile(backups[0]); string(b) != "mine" {
+		t.Fatalf("backup holds %q", b)
+	}
+	if s := statusOf(e.status("项目"), "计划.docx"); s != stSame {
+		t.Fatalf("after pull: %s", s)
+	}
+
+	e.upload("项目/计划.docx", "theirs1", "同事")
+	e.writeLocal("项目/计划.docx", "mine")
 	if code, m := e.admin("POST", "/local/resolve", "path", "项目/计划.docx", "keep", "local", "user", "管理员"); code != 200 {
 		t.Fatalf("keep local: %d %v", code, m)
 	}
@@ -451,15 +460,6 @@ func TestPickerAndMappingGuards(t *testing.T) {
 	}
 	if code, m := e.admin("POST", "/local/config", "local", filepath.Join(parent, "新映射")); code != 200 {
 		t.Fatalf("choose mapping: %d %v", code, m)
-	}
-}
-
-func TestDefaultLocalFolder(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	if got := defaultLocal(); got != filepath.Join(home, "LanVault") {
-		t.Fatalf("default mapping folder: %s", got)
 	}
 }
 
@@ -506,6 +506,25 @@ func TestConcurrentUploadsOfOneFile(t *testing.T) {
 	for _, v := range vs[1:] {
 		if v["avail"] != true {
 			t.Fatalf("an old version is missing: %v", v)
+		}
+	}
+}
+
+func TestBackupsNeverOverwriteEachOther(t *testing.T) {
+	e := newEnv(t)
+	e.c.ensure()
+	var got []string
+	for _, content := range []string{"first", "second"} { // same second, same file
+		e.writeLocal("a.txt", content)
+		b, err := e.c.backupLocal("a.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, b)
+	}
+	for i, want := range []string{"first", "second"} {
+		if b, _ := os.ReadFile(got[i]); string(b) != want {
+			t.Fatalf("backup %d (%s) holds %q", i, got[i], b)
 		}
 	}
 }

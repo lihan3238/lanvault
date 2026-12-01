@@ -124,6 +124,13 @@ textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); bo
   padding: 7px 12px; background: none; }
 .picklist button:hover { background: var(--hover); }
 .err { color: var(--danger); min-height: 1.5em; margin-top: 6px; }
+.toast { position: fixed; top: 12px; left: 50%; z-index: 30; max-width: min(640px, calc(100vw - 32px)); padding: 10px 16px;
+  background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--warn); border-radius: 10px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .18); pointer-events: none; animation: toast 8s ease forwards; }
+@keyframes toast { 0% { opacity: 0; transform: translate(-50%, -8px); } 6%, 85% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, 0); } }
+.foot { max-width: 1200px; margin: 0 auto; padding: 4px 16px 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.foot label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+input[type=checkbox] { padding: 0; width: auto; }
 @media (max-width: 760px) {
   .c-time, .c-user, .c-ver, .c-size { display: none; }
   .me { margin-left: 0; }
@@ -180,7 +187,7 @@ textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); bo
       <div id="empty" class="empty" hidden></div>
     </div>
     <p class="muted small web-only">把文件或文件夹拖到页面上即可上传。上传同名文件会生成新版本，旧版本在「版本」里随时下载或恢复；内容没变的文件不会产生新版本。删除的文件可在「回收站」恢复。文件夹点「打包下载」得到 zip 压缩包。</p>
-    <p class="muted small admin-only">「下载到本地」把服务器上的新文件和更新直接写进本地映射目录（保持原目录结构，不打包）；在本地改完后点「上传修改」，只上传改过的文件，每次上传都在服务器留一个版本。两边都改了同一个文件时标为「冲突」，不会互相覆盖，由你选择保留哪一份。</p>
+    <p class="muted small admin-only">「下载到本地」把服务器上的新文件和更新直接写进本地映射目录（保持原目录结构，不打包）；在本地改完后点「上传修改」，只上传改过的文件，每次上传都在服务器留一个版本。两边都改了同一个文件时标为「冲突」：在那一行选保留哪一份；或者直接点「下载」，以服务器版本为准，你本地的那份会先自动备份。上传永远不会覆盖同事在服务器上的新版本。</p>
   </section>
 
   <section id="v-activity" hidden>
@@ -191,6 +198,14 @@ textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); bo
     <div class="card feed" id="trash"></div>
   </section>
 </main>
+
+<footer class="foot muted small">
+  <span>LanVault <span id="ver"></span></span>
+  <span class="admin-only" id="updState"></span>
+  <button class="link small admin-only" id="updCheck">检查更新</button>
+  <button class="sm primary admin-only" id="updApply" hidden></button>
+  <label class="admin-only"><input type="checkbox" id="updAuto">每天自动更新</label>
+</footer>
 
 <div id="up" hidden>
   <div class="head"><b id="upTitle"></b><button id="upClose" class="sm" hidden>关闭</button></div>
@@ -237,7 +252,7 @@ const join = (...a) => a.filter(Boolean).join('/');
 const parent = (p) => p.replace(/\/$/, '').split('/').slice(0, -1).join('/');
 const dirHref = (p) => '#/' + (p ? fpath(p) : '');
 const ACT = { upload: '上传', restore: '恢复', delete: '删除', external: '服务器上直接修改', mkdir: '新建文件夹' };
-const VERB = { upload: '上传了', restore: '恢复了', delete: '删除了', mkdir: '新建了文件夹', notice: '更新了文件管理规范', purge: '彻底删除了' };
+const VERB = { upload: '上传了', restore: '恢复了', delete: '删除了', mkdir: '新建了文件夹', notice: '更新了文件管理规范', purge: '彻底删除了', update: '更新了程序' };
 
 function h(tag, props, ...kids) {
   const el = document.createElement(tag);
@@ -548,6 +563,13 @@ function panelStart(title) {
   $('#upBar').style.width = '0%';
 }
 function panelErr(msg) { $('#upErr').append(h('li', {}, msg)); }
+// toast shows a notice that fades away by itself; nothing to click.
+function toast(msg, ms = 8000) {
+  const el = h('div', { class: 'toast', role: 'status' }, msg);
+  el.style.animationDuration = ms + 'ms';
+  document.body.append(el);
+  setTimeout(() => el.remove(), ms);
+}
 function panelFinish(title, detail, autoHide) {
   $('#upTitle').textContent = title;
   $('#upCur').textContent = detail;
@@ -609,11 +631,13 @@ function need(e, it) {
 // Download/upload buttons stay in place: highlighted with a count when there
 // is something to do, greyed out when local and server already agree.
 function syncBtns(p, label, k, checking) {
-  const canDown = !checking && (k.down > 0 || k.mkLocal), canUp = !checking && (k.up > 0 || k.mkRemote);
+  const dn = k.down + (k.bad || 0); // a download also settles conflicts, in the server's favour
+  const canDown = !checking && (dn > 0 || k.mkLocal), canUp = !checking && (k.up > 0 || k.mkRemote);
   return [
     h('button', { class: 'sm' + (canDown ? ' need-down' : ''), disabled: !canDown, onclick: () => syncOp('pull', p),
-      title: checking ? '正在比较…' : canDown ? `把服务器上的 ${k.down || ''} 个新文件/更新下载到本地` : '本地已是最新，无需下载' },
-      '⬇ ' + label.down + (k.down > 1 || (label.count && k.down) ? ` ${k.down}` : '')),
+      title: checking ? '正在比较…' : !canDown ? '本地已是最新，无需下载'
+        : `把服务器上的新文件和更新下载到本地` + (k.bad ? `；${k.bad} 个冲突以服务器版本为准，本地那份先备份` : '') },
+      '⬇ ' + label.down + (dn > 1 || (label.count && dn) ? ` ${dn}` : '')),
     h('button', { class: 'sm' + (canUp ? ' need-up' : ''), disabled: !canUp, onclick: () => syncOp('push', p),
       title: checking ? '正在比较…' : canUp ? `把本地 ${k.up || ''} 个新文件/修改上传到服务器` : '服务器已是最新，无需上传' },
       '⬆ ' + label.up + (k.up > 1 || (label.count && k.up) ? ` ${k.up}` : '')),
@@ -631,7 +655,7 @@ function updateSyncBar() {
   const t = { down: 0, up: 0, mkLocal: false, mkRemote: false };
   for (const it of Object.values(localItems || {})) {
     const k = need({ dir: !!it.dir }, it);
-    t.down += k.down; t.up += k.up;
+    t.down += k.down + k.bad; t.up += k.up;
     t.mkLocal = t.mkLocal || !!k.mkLocal; t.mkRemote = t.mkRemote || !!k.mkRemote;
   }
   const checking = localItems === null, unknown = !!$('#localMsg').textContent; // on error let the user try anyway
@@ -684,6 +708,11 @@ async function runSync(kind, p, note) {
   if (kind === 'pull' && s.localChanges) parts.push(`${s.localChanges} 个本地修改尚未上传`);
   if (kind === 'push' && s.remoteChanges) parts.push(`${s.remoteChanges} 个服务器上的新文件/更新尚未下载`);
   if (s.remoteDeleted) parts.push(`${s.remoteDeleted} 个文件已在服务器上删除（本地副本保留）`);
+  const over = s.overwritten || [];
+  if (over.length) {
+    parts.push(`${over.length} 个冲突已用服务器版本覆盖本地（原文件已备份）`);
+    toast(`⚠ ${over.length} 个文件两边都改过，已用服务器版本覆盖本地：${over.slice(0, 3).map((x) => x.split('/').pop()).join('、')}${over.length > 3 ? ' 等' : ''}。你本地的那份已备份到本地映射目录下的 .lanvault/本地备份。`);
+  }
   if (s.conflicts && s.conflicts.length) parts.push(`${s.conflicts.length} 个冲突，请在列表里选择保留哪一份`);
   panelFinish(errs.length ? `${label}完成，${errs.length} 个失败` : `${label}完成`, parts.join('；'),
     !errs.length && !(s.conflicts && s.conflicts.length));
@@ -833,7 +862,7 @@ async function loadActivity() {
       h('div', { class: 'when' }, fmtTime(g.time)),
       h('div', { class: 'what' },
         h('b', {}, g.user || '未知'), ' ', VERB[g.act] || g.act, ' ',
-        g.act === 'notice' ? null : one ? h('a', { href: dirHref(where) }, paths[0])
+        g.act === 'notice' || g.act === 'update' ? null : one ? h('a', { href: dirHref(where) }, paths[0])
           : [`${paths.length} 个文件，位于 `, h('a', { href: dirHref(where) }, (where || '根目录') + '/')],
         g.note ? h('div', { class: 'muted' }, '说明：' + g.note) : null,
         one ? null : fileList(paths))));
@@ -891,15 +920,50 @@ async function undelete(o) {
   loadTrash();
 }
 
+// ---- program version and updates (administrator) ----
+async function loadUpdate(force) {
+  if (!admin) return;
+  let u;
+  try { u = await api('GET', '/local/update' + (force ? '?check=1' : '')); } catch { return; }
+  const st = $('#updState'), ap = $('#updApply'), auto = $('#updAuto');
+  auto.checked = !!u.auto;
+  auto.disabled = !!u.dev;
+  ap.hidden = !u.available;
+  if (u.dev) st.textContent = '· 开发版，不自动更新';
+  else if (u.available) { st.textContent = `· 发现新版本 ${u.latest}`; ap.textContent = `更新到 ${u.latest} 并重启`; }
+  else if (u.error) st.textContent = `· 检查更新失败（${u.error}），不影响使用`;
+  else if (u.latest) st.textContent = `· 已是最新（${fmtTime(u.checked)} 检查）`;
+}
+$('#updCheck').onclick = () => { $('#updState').textContent = '· 正在检查…'; loadUpdate(true); };
+$('#updAuto').onchange = (e) => api('POST', '/local/update?' + enc({ auto: e.target.checked ? 1 : 0 })).catch((err) => alert(err.message));
+$('#updApply').onclick = async () => {
+  if (!confirm('现在更新并重启？\n正在进行的上传会先完成；重启只要几秒，大家的页面会自动恢复。')) return;
+  panelStart('正在下载并校验新版本…');
+  let r;
+  try { r = await api('POST', '/local/update'); }
+  catch (e) { panelFinish('更新没有完成', e.message, false); return; }
+  if (r.upToDate) { panelFinish('已是最新版本', 'v' + r.current, true); loadUpdate(); return; }
+  $('#upTitle').textContent = `已安装 ${r.restarting}，正在重启…`;
+  const want = r.restarting.replace(/^v/, '');
+  for (let i = 0; i < 90; i++) { // the server comes back on the same address
+    await new Promise((ok) => setTimeout(ok, 1000));
+    try { if ((await api('GET', '/local/info')).version === want) { location.reload(); return; } } catch {}
+  }
+  panelFinish('重启比预期慢', '请稍后刷新页面', false);
+};
+
 (async () => {
   try {
-    admin = await api('GET', '/local/info');
+    const info = await api('GET', '/local/info');
+    $('#ver').textContent = info.version === 'dev' ? '开发版' : 'v' + info.version;
+    admin = info;
     if (!admin.available) throw new Error('colleague');
     document.body.classList.add('admin');
     $('#localPath').textContent = admin.local || '（未设置）';
   } catch { admin = null; }
   route();
   loadNotice();
+  loadUpdate();
 })();
 </script>
 </body>

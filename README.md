@@ -61,11 +61,59 @@ LanVault 只解决这一件事：**大家把文件放在同一个地方，每次
 
 - **文件夹直接下载、直接上传，不打包**：选一个「本地映射目录」（默认 `用户目录\LanVault`，可以点「选择…」用文件夹浏览器选），文件夹按原结构直接写进去；本地改完点「上传」，只上传改过的文件。
 - **状态一目了然**：每一行显示「已同步 / 服务器有更新 / 本地有修改 / 冲突」。按钮需要操作时变蓝（下载）或橙（上传）并带数量，已经一致时变灰。
-- **不会互相覆盖**：本地和服务器两边都改了同一个文件时，标为冲突，由你选保留哪一份；被替换的那一份仍保留在版本历史或本地备份里。
+- **冲突好处理**：本地和服务器两边都改了同一个文件时标为「冲突」。可以在那一行选保留哪一份；也可以直接点「下载」，以服务器版本为准——你本地的那份先自动备份到 `本地映射目录\.lanvault\本地备份`，页面顶部会弹出一条几秒后自动消失的提示，告诉你哪些文件被覆盖了。上传则永远不会覆盖同事在服务器上的新版本。
 - **发布文件管理规范**：在页面顶部编辑，同事页面自动显示。
 - **彻底清理回收站**：释放硬盘空间，只有管理员能做。
 
 ![版本历史](docs/screenshot-history.png)
+
+## 自动更新
+
+LanVault 默认每天检查一次 GitHub 上的新版本，在没人改文件的空闲时刻自动更新并重启，大家几乎感觉不到；检查或下载失败就静默跳过，不影响使用。管理员页面最下面显示当前版本，有新版本时会出现「更新到 vX 并重启」按钮，也可以在那里关掉「每天自动更新」（或启动时加 `-autoupdate=false`）。
+
+安全措施：
+
+- 只安装带有维护者签名的版本（Ed25519 签名，一种数字签名算法），签名绑定版本号，被篡改或冒充的程序一律拒绝安装。
+- 新程序先在旁边试运行一次，确认能启动、版本号对得上，才替换旧程序。
+- 重启前先让正在进行的上传完成；重启只要一两秒，打开着的网页会自动恢复。
+- 新版本保证能读旧版本的数据，升级不需要任何操作。
+
+## 给 AI 智能体用（MCP）
+
+LanVault 内置 MCP 服务（Model Context Protocol，AI 智能体连接外部工具的通用协议），地址就是服务器地址加 `/mcp`。Claude Code（Anthropic 的编程智能体）、Codex、Cursor 等支持 MCP 的智能体，一条命令就能连上，同样不用装任何东西：
+
+```
+claude mcp add --transport http lanvault "http://192.168.1.23:8080/mcp?user=小王的Claude"
+```
+
+- `user=` 是写进版本历史的署名，可以省略（默认是 `AI@对方IP`）。
+- 服务器设了密码时，再加 `--header "Authorization: Basic <base64(任意用户名:密码)>"`（base64 是一种编码方式）。
+- 想让整个项目组都用上，在项目根目录放一个 `.mcp.json`：
+  ```json
+  { "mcpServers": { "lanvault": { "type": "http", "url": "http://192.168.1.23:8080/mcp" } } }
+  ```
+
+智能体可以用的 7 个工具：
+
+| 工具 | 作用 |
+|---|---|
+| `list` | 列出文件夹；带 `query` 时按名称搜索所有子文件夹；带 `deleted` 时列出回收站 |
+| `read` | 读取文本文件或任意旧版本；二进制或大文件返回一条下载命令 |
+| `write` | 保存为新版本，必须写修改说明；也可以上传智能体电脑上的文件 |
+| `history` | 某个文件的全部版本 |
+| `restore` | 恢复旧版本，或从回收站找回文件 |
+| `delete` | 移到回收站（彻底删除不对智能体开放） |
+| `activity` | 最近谁改了什么，可按时间和文件夹筛选 |
+
+为什么快、省、准：
+
+- **省**：工具只返回精简的文本行，不返回大段 JSON（一种数据格式）。智能体启动时只加载工具名和不到 1000 字的使用说明，完整的工具定义需要时才加载。
+- **不误覆盖**：覆盖已有文件时，必须带上刚读到的版本号（如 `v3`）。期间同事改过就拒绝写入，并提示先合并。
+- **大文件不进对话**：二进制或大文件只返回一条编码好的 curl（命令行传输工具）命令，文件直接在智能体所在的电脑和服务器之间传输。服务器有密码时，命令里带一个 15 分钟内有效、只对这一个文件有效的签名，不暴露密码。
+- **守规矩**：管理员发布的「文件管理规范」会在智能体连接时自动告诉它。
+- **兼容新旧客户端**：支持 MCP 最新的 2026-07-28 版（无状态），也支持更早的 2025 版客户端。
+
+写脚本直接调用的话，见 [HTTP 接口说明](docs/API.md)。
 
 ## 和同类工具怎么选
 
@@ -107,6 +155,7 @@ lanvault-windows-amd64.exe -dir D:\TeamFiles -password 暗号 -keep 50 -local D:
 | `-password` | 空 | 访问密码。浏览器弹窗里用户名随便填，密码填这个；用 `-password ""` 取消 |
 | `-keep` | `0`（不限） | 每个文件最多保留多少个旧版本，用来控制硬盘占用 |
 | `-local` | `用户目录\LanVault` | 管理员的本地映射目录，也可以在管理页面里选 |
+| `-autoupdate` | `true` | 每天从 GitHub 自动更新；`-autoupdate=false` 关闭 |
 
 删除 `lanvault.json` 即恢复默认。注意：密码会以明文保存在这个文件里。
 
@@ -138,7 +187,15 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o lanvault.exe .
 go test ./...
 ```
 
-源码文件：`main.go`（服务器）、`client.go`（管理员的本地映射）、`index.html`（网页，编译时打包进程序）、`lanvault_test.go`（自动化测试），以及两个各几行的系统适配文件。
+源码文件：`main.go`（服务器）、`client.go`（管理员的本地映射）、`mcp.go`（给 AI 智能体的 MCP 接口）、`update.go`（自动更新）、`index.html`（网页，编译时打包进程序）、`*_test.go`（自动化测试），以及两个系统适配文件。
+
+### 发布新版本（维护者）
+
+```
+tools/release.sh v1.2.0
+```
+
+脚本会依次运行测试、编译全部系统的程序、生成 `SHA256SUMS` 并用签名私钥签名，然后发布到 GitHub Releases。私钥默认在 `~/.config/lanvault/release-ed25519.key`（可用环境变量 `LANVAULT_SIGNING_KEY` 指定），**请妥善备份、不要外传**：丢失后，已部署的服务器就无法再自动更新，只能手动换一次程序。
 
 ## English
 
@@ -147,7 +204,9 @@ go test ./...
 - **Zero setup**: one ~7 MB executable, no database, runtime or Docker. Double-click and share the printed URL.
 - **Nothing to install for teammates**: upload files and whole folders (drag & drop), download, browse history and restore old versions in any browser.
 - **Every save is a version**: re-uploading a file keeps the previous one, with who/when/why; identical content is not stored twice. Deleted files go to a recycle bin.
+- **For AI agents**: a built-in MCP endpoint at `/mcp` (Streamable HTTP; protocol 2026-07-28 and 2025 revisions) with seven compact tools. Writes must name the version they are based on, so an agent never overwrites a teammate's newer edit; large or binary files move by a signed curl command instead of through the conversation. Connect with `claude mcp add --transport http lanvault http://<server>:8080/mcp`.
 - **Admin extras** (only on the server machine, at `http://localhost:8080`): copy whole folders to and from a local folder without zipping, with per-file sync status and conflict protection; publish team rules shown to everyone; permanently empty the recycle bin.
+- **Silent automatic updates**: once a day, at a quiet moment, it installs a newer GitHub release — only one signed with the maintainer's Ed25519 key and bound to its tag — after test-running it, and restarts in a second or two. Failures are silent. Turn off with `-autoupdate=false` or on the admin page.
 - **Deliberately not included**: user accounts and permissions, online editing, mobile or desktop sync apps, public sharing links, branches and merges. If you need those, use Seafile, Nextcloud, Cloudreve or Git instead.
 
 The interface is in Chinese. Data is stored as plain files under `shared/`; history lives in `shared/.lanvault/`.
